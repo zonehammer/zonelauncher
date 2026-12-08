@@ -13,7 +13,7 @@ it by hand.
 
 ## Games
 
-The list isn't fixed. Every public `zonehammer/*-recomp` repo with a
+The list isn't fixed. Every public `zonehammer/*-recomp` repo (archived ones too) with a
 `tools/setup_linux.py` shows up by itself, oldest first, so a new recomp
 appears as soon as it's pushed. Today that's:
 

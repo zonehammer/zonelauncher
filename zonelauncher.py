@@ -32,7 +32,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 APP = "ZoneLauncher"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 OWNER = "zonehammer"
 
 GAMES = [
@@ -94,12 +94,14 @@ def parse_setup_script(repo, text):
 
 
 def discover_games():
-    """Every zonehammer/*-recomp repo that has tools/setup_linux.py, oldest first. None if offline."""
+    """Every zonehammer/*-recomp repo that has tools/setup_linux.py, oldest first, archived
+    ones included. None if offline."""
     try:
         repos = json.loads(fetch(f"https://api.github.com/users/{OWNER}/repos?per_page=100&type=owner"))
     except Exception:
         return None
-    repos = [r for r in repos if r["name"].lower().endswith("-recomp") and not r.get("fork") and not r.get("archived")]
+    # Archived ("read-only") repos are included: they still serve their files and releases.
+    repos = [r for r in repos if r["name"].lower().endswith("-recomp") and not r.get("fork")]
     repos.sort(key=lambda r: r.get("created_at") or "")
     found = []
     for r in repos:
