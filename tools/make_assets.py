@@ -126,3 +126,7 @@ logo = Image.new("RGBA", (1400, 260), (0, 0, 0, 0))
 text_glow(logo, "ZONELAUNCHER", 170, 30)
 logo = logo.crop(logo.getbbox())
 logo.save("assets/steam_logo.png", optimize=True)
+
+# Windows icon for ZoneLauncher.exe
+Image.open("assets/icon.png").save("assets/icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
+                                                            (128, 128), (256, 256)])

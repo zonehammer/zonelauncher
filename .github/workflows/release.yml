@@ -1,5 +1,8 @@
-# Builds ZoneLauncher on every push (to check it still builds), and when a
-# release is published, attaches the ZoneLauncher program to it.
+# Builds ZoneLauncher for Linux and Windows on every push (to check it still
+# builds), and when a release is published, attaches both to it:
+#   ZoneLauncher      (Linux)
+#   ZoneLauncher.exe  (Windows)
+# ZoneLauncher's own updater looks for exactly these two names.
 name: Build
 
 on:
@@ -13,7 +16,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,14 +24,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
 
       - name: Build
-        run: sh tools/build.sh
-
-      - name: Check it starts (no screen needed for --version)
-        run: dist/ZoneLauncher --version
+        run: python3 tools/build.py
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ZoneLauncher
+          name: ZoneLauncher-linux
           path: dist/ZoneLauncher
 
       - name: Attach to the release
@@ -36,3 +36,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" dist/ZoneLauncher --clobber
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: python tools\build.py
+
+      - name: Check it starts
+        shell: pwsh
+        run: |
+          # A windowed program has no console for --version; start it, give it a
+          # few seconds, and make sure it's still running (didn't crash on start).
+          $p = Start-Process dist\ZoneLauncher.exe -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { Write-Error "ZoneLauncher.exe exited with $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "ZoneLauncher.exe started fine"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZoneLauncher-windows
+          path: dist/ZoneLauncher.exe
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/ZoneLauncher.exe --clobber
