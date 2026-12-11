@@ -6,13 +6,15 @@ One app that installs, updates and adds to Steam all of zonehammer's Xbox 360
 recomps, on **Linux** (Steam Deck, ROG Ally / Legion Go with Bazzite, desktop
 distros) and **Windows**. It updates itself and works with a controller.
 
-It doesn't contain any games or game code. For each game it runs that game's
-own installer from its latest release, which builds the game from **your own
-disc image** on your machine, the same as doing it by hand:
+It doesn't contain any games or game code. For each game it builds the game
+from **your own disc image** on your machine, the same as doing it by hand:
 
-- **Linux**: the game's `tools/setup_linux.py`
-- **Windows**: the game's `<Name>Setup.exe` (and `<Name>Setup.exe --update
-  <folder>` to update it, like the game launcher's Update button)
+- **Linux**: it runs the game's own `tools/setup_linux.py` from its latest
+  release.
+- **Windows**: it does what the game's `<Name>Setup.exe` does: gets Git, CMake,
+  Ninja, Clang and Python into the game's folder, gets the source at the latest
+  release, and runs `tools\build.py --iso <your disc>`. Doing it itself is what
+  lets each game go in any folder, on any drive.
 
 ## Games
 
@@ -51,14 +53,22 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 ## Using it
 
-- **Install**: on Linux, pick your disc image (`.iso`) from the list (it looks
-  in your home folder, Downloads, Games, SD cards and USB drives) or browse for
-  it. On Windows, the game's own Setup opens: pick your disc there. The first
-  build takes a while and needs about 14 GB free. Each game goes in its usual
-  folder (`~/WET-Recomp` on Linux, `C:\WET-Recomp` on Windows); **change**
-  picks another one.
+- **Install**: opens the game's install page:
+  1. **Your disc**: the disc images (`.iso`) it found in your home folder,
+     Downloads, Games and other drives, best match first, or **Browse**.
+  2. **Install location**: each drive with its free space (home folder, SD
+     card and other drives on Linux; C:, D:, ... on Windows), or **Other
+     folder**. Each game can go somewhere different.
+  3. **Options**: add to Steam when it's done, desktop shortcut (Windows),
+     delete the disc image afterwards.
+
+  Then a progress page shows each step, how far it is and how long it's taken
+  (**Show details** for the full log). **Keep going in the background** goes
+  back to the games while it carries on. The first build takes 10 to 30
+  minutes and needs about 14 GB free. **change** on a card points it at a game
+  that's already installed somewhere else.
 - **Update**: shows **Update to vX** when there's a newer release. No disc
-  needed after the first time.
+  needed after the first time; your saves and settings stay.
 - **Add to Steam**: adds the game as a non-Steam game (with Proton
   Experimental set, on Linux), **with its own artwork**: box art, wide capsule, the big picture at the
   top of its page, logo and icon. Steam is closed for a moment while it's added

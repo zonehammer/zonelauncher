@@ -35,8 +35,12 @@ def fade(arr, px=60, bottom=True):
     return arr * m + BG * (1 - m)
 
 
-Image.fromarray(fade(np.asarray(cover(banner, W, H, 0.62), float)).astype(np.uint8)).save(
-    "assets/header_lightning.png", optimize=True)
+# The whole banner, centred, its edges faded into the black (nothing cut off).
+_lw = round(banner.width * H / banner.height)
+_logo = fade(np.asarray(banner.resize((_lw, H), Image.LANCZOS), float), 50)
+_canvas = np.tile(BG, (H, W, 1))
+_canvas[:, (W - _lw) // 2:(W - _lw) // 2 + _lw] = _logo
+Image.fromarray(_canvas.astype(np.uint8)).save("assets/header_lightning.png")
 
 yy, xx = np.mgrid[0:H, 0:W]
 for name, (p, glow) in panels.items():
