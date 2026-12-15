@@ -1,12 +1,67 @@
-<p align="center"><img src="art/screenshot.png" alt="ZoneLauncher" width="100%"></p>
+<p align="center"><img src="art/showcase/library-wet.jpg" alt="ZoneLauncher showing WET Recompiled, with all the games in a row at the bottom" width="100%"></p>
 
-# ZoneLauncher
+<h1 align="center">ZoneLauncher</h1>
 
-One app that installs, updates and adds to Steam all of zonehammer's Xbox 360
-recomps, on **Linux** (Steam Deck, ROG Ally / Legion Go with Bazzite, desktop
-distros) and **Windows**. It updates itself and works with a controller.
+<p align="center">
+  One app that installs, updates and plays all of zonehammer's Xbox 360 recomps.<br>
+  <b>Windows</b> and <b>Linux</b> (Steam Deck, ROG Ally and Legion Go with Bazzite, desktop distros).
+</p>
 
-It doesn't contain any games or game code. For each game it builds the game
+<p align="center">
+  <a href="https://github.com/zonehammer/zonelauncher/releases/latest/download/ZoneLauncher.exe"><b>Download for Windows</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/zonehammer/zonelauncher/releases/latest/download/ZoneLauncher"><b>Download for Linux</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/zonehammer/zonelauncher/releases/latest">What's new</a>
+</p>
+
+- **Every game in its own colours.** The whole window takes on the look of the
+  game you're on, from that game's own launcher.
+- **New recomps add themselves.** Nothing to update: they appear in the row.
+- **Made for a controller** as well as a mouse, from Game Mode to a desktop.
+- **Steam in one press**, with box art, logo and icon.
+- **Keeps itself up to date**, and shows you when a game has an update.
+
+## Showcase
+
+### Your games
+
+<table>
+  <tr>
+    <td width="50%"><img src="art/showcase/library-darksector.jpg" alt="Dark Sector Recompiled, in gunmetal and blue" width="100%"></td>
+    <td width="50%"><img src="art/showcase/library-neverdead.jpg" alt="NeverDead Recompiled, in yellow and purple" width="100%"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="art/showcase/library-fracture.jpg" alt="Fracture Recompiled, in orange" width="100%"></td>
+    <td width="50%"><img src="art/showcase/library-splatterhouse.jpg" alt="Splatterhouse Recompiled, in black and blood red" width="100%"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="art/showcase/library-conan.jpg" alt="Conan Recompiled, in bronze" width="100%"></td>
+    <td width="50%"><img src="art/showcase/library-fightnight.jpg" alt="Fight Night Champion Recompiled, in gold and red" width="100%"></td>
+  </tr>
+</table>
+
+### Installing one
+
+It finds your disc image, lets you pick the drive, then shows each step as it
+builds. You can go back to the library while it runs.
+
+<table>
+  <tr>
+    <td width="50%"><img src="art/showcase/install.jpg" alt="The install page: disc image, drive and options" width="100%"></td>
+    <td width="50%"><img src="art/showcase/progress.jpg" alt="The progress page: steps, percentage and log" width="100%"></td>
+  </tr>
+</table>
+
+### Settings
+
+Match the game, or keep one look: Lightning, Rage, Steel or Inferno.
+
+<p align="center"><img src="art/showcase/settings.jpg" alt="Settings: colours, updates, Steam and logs" width="75%"></p>
+
+## How it works
+
+ZoneLauncher doesn't contain any games or game code. For each game it builds the game
 from **your own disc image** on your machine, the same as doing it by hand:
 
 - **Linux**: it runs the game's own `tools/setup_linux.py` from its latest
@@ -20,12 +75,16 @@ from **your own disc image** on your machine, the same as doing it by hand:
 
 The list isn't fixed. Every public `zonehammer/*-recomp` repo (archived ones too) with a
 `tools/setup_linux.py` shows up by itself, oldest first, so a new recomp
-appears as soon as it's pushed. Today that's:
+appears as soon as it's pushed (ZoneLauncher looks when it starts, every two
+hours, and with **Settings > Check now**). Today that's:
 
 - [WET Recompiled](https://github.com/zonehammer/wet-recomp)
 - [Conan Recompiled](https://github.com/zonehammer/conan-recomp)
 - [Fight Night Champion Recompiled](https://github.com/zonehammer/fightnight-recomp)
 - [Dark Sector Recompiled](https://github.com/zonehammer/darksector-recomp)
+- [Fracture Recompiled](https://github.com/zonehammer/Fracture-recomp)
+- [Splatterhouse Recompiled](https://github.com/zonehammer/Splatterhouse-recomp)
+- [NeverDead Recompiled](https://github.com/zonehammer/neverdead-recomp)
 
 ## Install
 
@@ -53,32 +112,34 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 ## Using it
 
-- **Install**: opens the game's install page:
-  1. **Your disc**: the disc images (`.iso`) it found in your home folder,
-     Downloads, Games and other drives, best match first, or **Browse**.
-  2. **Install location**: each drive with its free space (home folder, SD
-     card and other drives on Linux; C:, D:, ... on Windows), or **Other
-     folder**. Each game can go somewhere different.
-  3. **Options**: add to Steam when it's done, desktop shortcut (Windows),
-     delete the disc image afterwards.
+The window shows one game at a time, in the colours of its own launcher, with
+all the games in a row at the bottom.
 
-  Then a progress page shows each step, how far it is and how long it's taken
-  (**Show details** for the full log). **Keep going in the background** goes
-  back to the games while it carries on. The first build takes 10 to 30
-  minutes and needs about 14 GB free. **change** on a card points it at a game
-  that's already installed somewhere else.
-- **Update**: shows **Update to vX** when there's a newer release. No disc
-  needed after the first time; your saves and settings stay.
+- **Install**: opens the game's install page:
+  1. **Your disc image**: the `.iso` files it found in your home folder,
+     Downloads, Games and other drives, best match first, or browse for it.
+  2. **Where to install it**: each drive with its free space, or another
+     folder. Each game can go somewhere different.
+  3. **When it is done**: add to Steam, desktop shortcut (Windows), delete the
+     disc image.
+
+  Then a progress page shows each step, how far it is and the log. **Back to
+  library** leaves it running. The first build takes 10 to 30 minutes and needs
+  about 14 GB free.
+- **Update to X**: shows when there's a newer release. No disc needed after the
+  first time; your saves and settings stay. **What's new** shows the release
+  notes, **Rebuild** builds the same version again.
+- **Install folder > Change** points ZoneLauncher at a game that's already
+  installed somewhere else.
 - **Add to Steam**: adds the game as a non-Steam game (with Proton
-  Experimental set, on Linux), **with its own artwork**: box art, wide capsule, the big picture at the
-  top of its page, logo and icon. Steam is closed for a moment while it's added
-  (otherwise it overwrites the change) and started again. Steam's files are
-  backed up first (`*.zonelauncher.bak`). Do this in Desktop Mode.
-- **Add ZoneLauncher to Steam** (top right): puts ZoneLauncher itself in your
-  library with ZoneHammer artwork, so you can open it from Game Mode too.
+  Experimental set, on Linux), **with its own artwork**. Steam is closed for a
+  moment while it's added (otherwise it overwrites the change) and started
+  again. Steam's files are backed up first (`*.zonelauncher.bak`). Do this in
+  Desktop Mode.
 - **Play**: on Linux it starts through Steam (in Game Mode it's under Library >
   Non-Steam); on Windows it starts the game's launcher.
-- **Theme**: Lightning, Rage, Steel or Inferno.
+- **Settings**: colours (match the game, or always Lightning, Rage, Steel or
+  Inferno), check for updates, add ZoneLauncher itself to Steam, install logs.
 - **Update ZoneLauncher**: when there's a newer ZoneLauncher, a button at the
   top downloads it, swaps it in and restarts.
 
@@ -86,16 +147,17 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 | | |
 |---|---|
-| D-pad / left stick | move between buttons |
+| D-pad / left stick | move between buttons and games |
 | A | choose |
 | B | back / cancel |
-| LB / RB | change theme |
-| Right stick | scroll the log |
+| LB / RB | previous / next game |
+| X | update the game (when there's an update) |
+| Right stick | scroll |
 | Start | update ZoneLauncher (when there's an update) |
 
 Any controller SDL knows works: Xbox, PlayStation, Switch Pro, Steam Deck, ROG
 Ally and others. The keyboard works the same way (arrows, Enter, Esc,
-Page Up/Down).
+Page Up/Down, X). F11 is full screen.
 
 Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 `%LOCALAPPDATA%\ZoneLauncher\cache\logs` (Windows).
@@ -104,7 +166,7 @@ Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 
 Made from what's in each game's own repo:
 
-- `docs/banner.jpg` (or `.png`): box art, wide capsule and page header are made
+- `docs/banner.jpg` (or `.png`): box art and wide capsule are made
   from it, with the game's name on the box art.
 - `launcher/game.ico`: the icon.
 - `art/steam/capsule.png` (600×900), `wide.png` (920×430), `hero.png`
@@ -124,6 +186,16 @@ To have ZoneLauncher pick it up, the repo needs to:
    (`Set up and build <Name> on Linux`), the install folder from the `--dir`
    default, and the launcher from the `"runtime", "<Name>Launcher.exe"` path.
 
+Its look comes from the repo too, with nothing to change in ZoneLauncher:
+
+- **Colours**: from `launcher/theme.h` (the `kBg`, `kPanel`, `kText`... lines and
+  the Play button's gradient). While that's still a copy of another game's, the
+  colours come from the banner.
+- **Picture**: `docs/hero.jpg` (or `.png`) if there is one: a wide picture with
+  **no writing on it** and the character right of the middle, 1920x800 or so. If
+  not, `docs/banner.jpg` without its bottom part. A banner with its title on the
+  left looks better with a `hero.jpg`.
+
 ## Building
 
 ```
@@ -135,9 +207,9 @@ Publishing a release on GitHub builds both and attaches them to the release by
 itself, as `ZoneLauncher` and `ZoneLauncher.exe`. ZoneLauncher's updater looks
 for exactly those names, so keep them. Bump `VERSION` in `zonelauncher.py` and
 tag the release `v<VERSION>`. `tools/make_assets.py` remakes
-the header images and icon from `art/zonehammer.png`.
+the icon and Steam artwork from `art/zonehammer.png`.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The Inter font in `assets/` is under the SIL Open
-Font License ([assets/Inter-LICENSE.txt](assets/Inter-LICENSE.txt)).
+MIT. See [LICENSE](LICENSE). The Barlow, Roboto Mono and Inter fonts in `assets/`
+are under the SIL Open Font License (`assets/*-LICENSE.txt`).

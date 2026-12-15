@@ -2,7 +2,7 @@
 
     python tools/build.py          (Windows:  python tools\\build.py)
 
-Python, Tk, SDL2 (for controllers) and Pillow (for Steam artwork) are all inside,
+Python, Tk, SDL2 (for controllers) and Pillow (for drawing the window and the Steam artwork) are all inside,
 so it runs without installing anything.
 
 Linux: needs uv (https://docs.astral.sh/uv/; `pip install uv` works too). It
@@ -50,13 +50,16 @@ def main():
 
     sep = ";" if WIN else ":"
     cmd = [py, "-m", "PyInstaller", "--onefile", "--windowed", "--name", "ZoneLauncher", "--clean", "--noconfirm",
-           "--add-data", f"assets{sep}assets", "--collect-all", "sdl2dll", "--hidden-import", "sdl2"]
+           "--add-data", f"assets{sep}assets", "--collect-all", "sdl2dll", "--hidden-import", "sdl2",
+           "--hidden-import", "PIL._tkinter_finder"]      # what shows Pillow's pictures in Tk
     if WIN:
         cmd += ["--icon", os.path.join("assets", "icon.ico")]
     run(cmd + ["zonelauncher.py"], env=env)
 
     out = os.path.join(ROOT, "dist", "ZoneLauncher.exe" if WIN else "ZoneLauncher")
-    if not WIN:
+    if WIN or os.environ.get("DISPLAY"):
+        run([out, "--check"])           # opens it, draws every page, closes it
+    else:
         run([out, "--version"])
     print(f"Built {out} ({os.path.getsize(out) >> 20} MB)")
 

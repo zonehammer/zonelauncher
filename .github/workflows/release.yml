@@ -23,8 +23,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
+      - name: A screen for the check
+        run: sudo apt-get update -q && sudo apt-get install -yq xvfb
+
       - name: Build
-        run: python3 tools/build.py
+        run: xvfb-run -a python3 tools/build.py      # with a screen, so it can check that it draws
 
       - uses: actions/upload-artifact@v4
         with:

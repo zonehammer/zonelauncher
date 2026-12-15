@@ -14,7 +14,8 @@ runs that game's own installer, so nothing in the game repos has to change:
 
 "Add to Steam" adds the game with its own artwork (and Proton forced on Linux).
 ZoneLauncher updates itself from its own GitHub releases, and works with a
-controller (D-pad/stick to move, A to choose, B to go back, LB/RB for themes).
+controller (D-pad/stick to move, A to choose, B to go back, LB/RB to switch game).
+looks.py has each game's colours and artwork, ui.py the drawing.
 """
 import json
 import os
@@ -27,14 +28,18 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zlib
 
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog
+
+import looks
+import ui
 
 APP = "ZoneLauncher"
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -51,6 +56,12 @@ GAMES = [
      "sub": "fightnight-recomp", "dir": "~/FightNight-Recomp", "exe": "FightNightLauncher.exe"},
     {"id": "darksector-recomp", "name": "Dark Sector Recompiled", "repo": "darksector-recomp",
      "sub": "darksector-recomp", "dir": "~/DarkSector-Recomp", "exe": "DarkSectorLauncher.exe"},
+    {"id": "Fracture-recomp", "name": "Fracture Recompiled", "repo": "Fracture-recomp",
+     "sub": "fracture-recomp", "dir": "~/Fracture-Recomp", "exe": "FractureLauncher.exe"},
+    {"id": "Splatterhouse-recomp", "name": "Splatterhouse Recompiled", "repo": "Splatterhouse-recomp",
+     "sub": "splatterhouse-recomp", "dir": "~/Splatterhouse-Recomp", "exe": "SplatterhouseLauncher.exe"},
+    {"id": "neverdead-recomp", "name": "NeverDead Recompiled", "repo": "neverdead-recomp",
+     "sub": "neverdead-recomp", "dir": "~/NeverDead-Recomp", "exe": "NeverDeadLauncher.exe"},
 ]
 
 if WIN:
@@ -164,6 +175,7 @@ def discover_games():
             continue
         info = parse_setup_script(r["name"], text.decode("utf-8", "replace"))
         if info:
+            info["branch"] = branch
             found.append(info)
     return found
 
@@ -341,35 +353,40 @@ def desktop_dir():
     return os.path.join(os.path.expanduser("~"), "Desktop")
 
 
-def game_banner(info, repo_dir):
-    """A picture for the install pages: the game's docs/banner from its install, or
-    downloaded from its repo (cached), or the ZoneHammer artwork."""
-    for n in ("banner.jpg", "banner.png"):
-        p = os.path.join(repo_dir, "docs", n)
-        if os.path.isfile(p):
-            return p
-    cache = os.path.join(CACHE_DIR, "banners")
-    os.makedirs(cache, exist_ok=True)
-    for n in ("banner.jpg", "banner.png"):
-        p = os.path.join(cache, f"{info['repo']}-{n}")
-        if os.path.isfile(p) and os.path.getsize(p) > 0:
-            return p
-    miss = os.path.join(cache, f"{info['repo']}.none")
-    if not (os.path.exists(miss) and time.time() - os.path.getmtime(miss) < 86400):
-        for n in ("banner.jpg", "banner.png"):
+def game_file(info, repo_dir, names, network=True, days=3):
+    """The first of these files that a game's repo has, as a path on this computer:
+    from the cache, downloaded when that's old, or from the install. None if it has none."""
+    cache = os.path.join(CACHE_DIR, "looks", info["repo"])
+    for n in names:
+        p = os.path.join(cache, n.replace("/", "-"))
+        gone = p + ".none"
+        mark = p if os.path.isfile(p) else gone if os.path.exists(gone) else None
+        fresh = mark and time.time() - os.path.getmtime(mark) < days * 86400
+        if network and not fresh:
             try:
-                data = fetch(f"https://raw.githubusercontent.com/{OWNER}/{info['repo']}/main/docs/{n}", timeout=6)
-                p = os.path.join(cache, f"{info['repo']}-{n}")
-                with open(p, "wb") as f:
+                data = fetch(f"https://raw.githubusercontent.com/{OWNER}/{info['repo']}/"
+                             f"{info.get('branch', 'main')}/{n}", timeout=15)
+                os.makedirs(cache, exist_ok=True)
+                with open(p + ".part", "wb") as f:
                     f.write(data)
+                os.replace(p + ".part", p)
                 return p
+            except urllib.error.HTTPError as e:
+                if e.code == 404:           # it isn't in the repo (any more)
+                    os.makedirs(cache, exist_ok=True)
+                    open(gone, "w").close()
+                    if os.path.isfile(p):
+                        os.remove(p)
+                    continue
             except Exception:
                 pass
-        try:
-            open(miss, "w").close()
-        except OSError:
-            pass
-    return asset("zonehammer_banner.png")
+        if os.path.isfile(p):
+            return p
+    for n in names:
+        p = os.path.join(repo_dir, *n.split("/"))
+        if os.path.isfile(p):
+            return p
+    return None
 
 
 # ---------------------------------------------------------------- the Windows install (what each game's Setup.exe does)
@@ -552,6 +569,7 @@ class Pad:
         self.rstick = 0
         try:
             os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+            os.environ.setdefault("SDL_NO_SIGNAL_HANDLERS", "1")     # so closing it from outside works
             import warnings
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1196,27 +1214,8 @@ def in_game_mode():
 
 # ---------------------------------------------------------------- the window
 
-THEMES = {
-    # name: header image, accent, accent hover, text on accent, card border, glow text
-    "Lightning": dict(img="header_lightning.png", accent="#1f8fff", hover="#4aa8ff", on="#ffffff",
-                      border="#1d4f86", hi="#8fd3ff"),
-    "Rage": dict(img="header_rage.png", accent="#d91f26", hover="#f0373e", on="#ffffff",
-                 border="#6b1418", hi="#ff6b6f"),
-    "Steel": dict(img="header_steel.png", accent="#c9ced8", hover="#e4e8ef", on="#111318",
-                  border="#4a505c", hi="#e8ebf0"),
-    "Inferno": dict(img="header_inferno.png", accent="#ff6a13", hover="#ff8a3d", on="#1a0a00",
-                    border="#7a3510", hi="#ffb36b"),
-}
-THEME_NAMES = list(THEMES)
-BG, CARD, FG, DIM, OK, WARN, BAD = "#08090d", "#12141a", "#eceef2", "#8b919c", "#4fd27a", "#ffc24a", "#ff5a5f"
-FOCUS_BG = "#2b3242"
-
-
-def blend(a, b, t):
-    """Colour a mixed into colour b: t=0 is b, t=1 is a."""
-    pa = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
-    pb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
-    return "#" + "".join(f"{round(y + (x - y) * t):02x}" for x, y in zip(pa, pb))
+BAD = "#ff6b6f"
+PAGES = f"https://github.com/{OWNER}"
 
 
 def asset(name):
@@ -1224,20 +1223,17 @@ def asset(name):
     return os.path.join(base, "assets", name)
 
 
-def pick_family(root):
-    from tkinter import font as tkfont
-    have = set(tkfont.families(root))
-    for f in ("Inter", "Segoe UI", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans", "Liberation Sans"):
-        if f in have:
-            return f
-    return tkfont.nametofont("TkDefaultFont", root).actual("family")
-
-
 class Game:
     def __init__(self, info, folder):
         self.info = info
         self.folder = folder
-        self.latest = None
+        self.latest = None          # latest release's tag, once known
+        self.notes = None           # and what it says is new
+        self.refresh()
+
+    @property
+    def id(self):
+        return self.info["id"]
 
     @property
     def short(self):
@@ -1269,345 +1265,783 @@ class Game:
         except OSError:
             return None
 
+    def refresh(self, steam=None):
+        """Look at the disk once, so that drawing doesn't have to."""
+        self.inst = self.installed()
+        self.ver = self.version() if self.inst else None
+        self.in_steam = bool(self.inst and steam and find_shortcut(steam, self.launcher) is not None)
+        self.free = free_space(self.folder)
+
+    @property
+    def new(self):
+        """The newer version's number, if there is one."""
+        latest = (self.latest or "").lstrip("v")
+        return latest if self.inst and latest and self.ver and version_tuple(latest) > version_tuple(self.ver) else None
+
+
+def free_space(folder):
+    """Free bytes where folder is, or would be; None if that drive isn't there."""
+    probe = folder
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
+
+
+def plain_notes(text):
+    """GitHub release notes (Markdown) as plain lines."""
+    text = re.sub(r"<!--.*?-->", "", text or "", flags=re.S).replace("\r", "")
+    out = []
+    for l in text.split("\n"):
+        if re.match(r"\s*(```|\|[\s:|-]+\|?\s*$|---+\s*$)", l):
+            continue
+        head = re.match(r"\s*#+\s+(.*)", l)
+        l = re.sub(r"!\[[^\]]*\]\([^)]*\)|<[^>]+>", "", head.group(1) if head else l)
+        l = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", l)
+        l = re.sub(r"(\*\*|__|`)", "", l)
+        l = re.sub(r"^(\s*)[-*]\s+", r"\1•  ", l.rstrip())
+        out.append(("head" if head else "text", l))
+    while out and not out[-1][1].strip():
+        out.pop()
+    while out and not out[0][1].strip():
+        out.pop(0)
+    return out
+
 
 class App:
     def __init__(self, root):
         self.root = root
         self.cfg = load_config()
         self.games = self.make_games(self.cfg.get("games") or GAMES)
-        self.busy = False
+        self.sel_id = self.cfg.get("selected")
+        if self.sel_id not in [g.id for g in self.games]:
+            self.sel_id = self.games[0].id
+        self.busy = False           # an install, or ZoneLauncher's own update, is running
         self.job = None             # the install running now (dict), if any
         self.q = queue.Queue()
         self.logfile = None
         self.log_lines = [""]
-        self.log_view = None        # the log box, while the progress page shows it
-        self.widgets = {}
-        self.images = {}
+        self.log_up = 0             # how many lines the log is scrolled up
         self.dialogs = []           # open dialogs, topmost last
         self.self_update = None     # (tag, download url) when a newer ZoneLauncher is out
-        self.page = None            # the install pages' frame, when one is showing
-        self.page_kind = None
-        self.back = None            # what B / Escape does on a page
+        self.page = None            # None (the library), "install", "progress", "finish" or "settings"
+        self.page_game = None
+        self.page_up = 0            # how far a page's list is scrolled
+        self.status = ""
+        self.status_at = 0.0
+        self.strip = 0              # first game showing in the row
+        self.palettes, self.art, self.shots = {}, {}, {}
+        self.checking = False
         self.pad = Pad()
+        self.steam_root = None
+        self.look_lock = threading.Lock()
+        ui.ASSETS = asset("")
 
         root.title(APP)
-        root.configure(bg=BG)
-        root.geometry("1000x760")
-        root.minsize(900, 680)
+        root.configure(bg="#0b0c10")
+        self.place_window()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         try:
-            self.images["icon"] = tk.PhotoImage(file=asset("icon.png"))
-            root.iconphoto(True, self.images["icon"])
+            self.icon = tk.PhotoImage(file=asset("icon.png"))
+            root.iconphoto(True, self.icon)
         except tk.TclError:
             pass
+        from PIL import Image
+        self.mark = Image.open(asset("icon.png")).convert("RGB")
 
-        fam = pick_family(root)
-        self.fam = fam
-        self.f_title = (fam, 13, "bold")
-        self.f_body = (fam, 10)
-        self.f_small = (fam, 9)
-        self.f_state = (fam, 9, "bold")
-        self.f_btn = (fam, 10, "bold")
-        self.st = ttk.Style(root)
-        self.st.theme_use("clam")
+        self.refresh(draw=False)
+        self.load_looks(network=False)
+        self.stage = ui.Stage(root, self.draw, on_focus=self.focused, on_wheel=self.wheel, prefer=self.prefer)
+        self.stage.focus = "main"
 
-        # Header artwork (the theme's on the home screen, the game's on its install pages)
-        self.header = tk.Label(root, bg=BG, bd=0, highlightthickness=0)
-        self.header.pack(fill="x")
-
-        # Footer: status and controller hints
-        self.footer = ttk.Frame(root, style="Bg.TFrame")
-        self.footer.pack(side="bottom", fill="x", padx=20, pady=(4, 10))
-        self.status = ttk.Label(self.footer, text="Ready.", style="Status.TLabel")
-        self.status.pack(side="left")
-        self.hints = ttk.Label(self.footer, text="", style="Dim.TLabel")
-        self.hints.pack(side="right")
-
-        # Home screen: toolbar and the game cards
-        self.home = ttk.Frame(root, style="Bg.TFrame")
-        self.home.pack(fill="both", expand=True)
-        bar = ttk.Frame(self.home, style="Bg.TFrame")
-        bar.pack(fill="x", padx=20, pady=(8, 4))
-        where = "WINDOWS" if WIN else "LINUX  ·  STEAM DECK  ·  BAZZITE"
-        self.tagline = ttk.Label(bar, text=f"XBOX 360 RECOMPS  ·  {where}", style="Tag.TLabel")
-        self.tagline.pack(side="left")
-        ttk.Label(bar, text=f"v{VERSION}", style="Dim.TLabel").pack(side="left", padx=10)
-        self.theme_name = self.cfg.get("theme", "Lightning")
-        if self.theme_name not in THEMES:
-            self.theme_name = "Lightning"
-        self.theme_btn = ttk.Button(bar, text="", style="Ghost.TButton", command=lambda: self.cycle_theme(1))
-        self.theme_btn.pack(side="right")
-        self.self_btn = ttk.Button(bar, text="ADD ZONELAUNCHER TO STEAM", style="Ghost.TButton",
-                                   command=self.steam_self)
-        if FROZEN:
-            self.self_btn.pack(side="right", padx=(0, 8))
-        self.update_btn = ttk.Button(bar, text="", style="Accent.TButton", command=self.update_self)
-
-        holder = ttk.Frame(self.home, style="Bg.TFrame")
-        holder.pack(fill="both", expand=True, padx=14, pady=(0, 4))
-        self.canvas = tk.Canvas(holder, bg=BG, highlightthickness=0, bd=0)
-        self.card_sb = ttk.Scrollbar(holder, command=self.canvas.yview, style="Z.Vertical.TScrollbar")
-        self.canvas.configure(yscrollcommand=self.card_sb.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.grid = ttk.Frame(self.canvas, style="Bg.TFrame")
-        self.grid_win = self.canvas.create_window(0, 0, window=self.grid, anchor="nw")
-        self.canvas.bind("<Configure>", lambda e: (self.canvas.itemconfigure(self.grid_win, width=e.width),
-                                                   self.fit_cards()))
-        self.grid.bind("<Configure>", lambda e: self.fit_cards())
-        for seq, d in (("<Button-4>", -1), ("<Button-5>", 1)):
-            self.canvas.bind_all(seq, lambda e, d=d: self.scroll_cards(e, d))
-        self.canvas.bind_all("<MouseWheel>", lambda e: self.scroll_cards(e, -1 if e.delta > 0 else 1))
-        self.build_cards()
-
-        # Keyboard does what the controller does.
+        # The keyboard does what the controller does.
         for key, act in (("<Up>", "up"), ("<Down>", "down"), ("<Left>", "left"), ("<Right>", "right"),
-                         ("<Escape>", "b"), ("<Prior>", "lb"), ("<Next>", "rb")):
-            root.bind_all(key, lambda e, a=act: (self.action(a), "break")[1])
-        root.bind_all("<Return>", lambda e: (self.action("a"), "break")[1])
+                         ("<Escape>", "b"), ("<Prior>", "lb"), ("<Next>", "rb"), ("<Return>", "a"),
+                         ("<KP_Enter>", "a"), ("<space>", "a"), ("<x>", "x"), ("<F11>", "full")):
+            try:
+                root.bind(key, lambda e, a=act: (self.action(a), "break")[1])
+            except tk.TclError:
+                pass
+        self.stage.canvas.focus_set()
 
-        self.apply_theme(self.theme_name, save=False)
-        self.update_hints()
-        threading.Thread(target=self.check_latest, daemon=True).start()
+        self.check()
         self.root.after(100, self.pump)
         self.root.after(16, self.poll_pad)
-        self.root.after(300, self.first_focus)
 
-    def extra_styles(self):
-        t, st = self.theme, self.st
-        tint = blend(t["accent"], CARD, 0.16)
-        st.configure("Page.TFrame", background=BG)
-        st.configure("PTitle.TLabel", background=BG, foreground=FG, font=(self.fam, 22, "bold"))
-        st.configure("PSub.TLabel", background=BG, foreground=DIM, font=self.f_body)
-        st.configure("PSec.TLabel", background=CARD, foreground=t["hi"], font=self.f_state)
-        st.configure("PNote.TLabel", background=CARD, foreground=DIM, font=self.f_small)
-        st.configure("PText.TLabel", background=CARD, foreground=FG, font=self.f_body)
-        st.configure("POk.TLabel", background=BG, foreground=OK, font=self.f_state)
-        st.configure("PBad.TLabel", background=BG, foreground=BAD, font=self.f_state)
-        st.configure("PDim.TLabel", background=BG, foreground=DIM, font=self.f_small)
-        st.configure("Step.TLabel", background=CARD, foreground=DIM, font=self.f_body)
-        st.configure("StepOn.TLabel", background=CARD, foreground=FG, font=(self.fam, 10, "bold"))
-        st.configure("StepDone.TLabel", background=CARD, foreground=FG, font=self.f_body)
-        st.configure("StepState.TLabel", background=CARD, foreground=DIM, font=self.f_small)
-        st.configure("Pct.TLabel", background=BG, foreground=FG, font=(self.fam, 18, "bold"))
-        for name, bg, border, fg in (("Pick", "#1a1d24", "#262a33", FG), ("Picked", tint, t["accent"], FG)):
-            st.configure(f"{name}.TButton", background=bg, foreground=fg, font=self.f_body, borderwidth=2,
-                         bordercolor=border, lightcolor=bg, darkcolor=bg, focusthickness=0, padding=(12, 7),
-                         anchor="w", justify="left")
-            st.map(f"{name}.TButton", background=[("focus", FOCUS_BG if name == "Pick" else blend(t["accent"], CARD, 0.3)),
-                                                  ("active", "#232731")],
-                   bordercolor=[("focus", t["hi"])], lightcolor=[("focus", t["hi"])], darkcolor=[("focus", t["hi"])])
-        st.configure("Big.Horizontal.TProgressbar", background=t["accent"], troughcolor="#1a1d24",
-                     bordercolor=BG, lightcolor=t["hover"], darkcolor=t["accent"], thickness=14)
+    def place_window(self):
+        r = self.root
+        sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
+        k = max(1.0, r.winfo_fpixels("1i") / 96) if WIN else 1.0
+        k = max(k, min(1.5, sh / 1080))
+        w, h = 1280 * k, 800 * k
+        fit = min(1, sw * .94 / w, sh * .88 / h)
+        w, h = int(w * fit), int(h * fit)
+        r.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
+        r.minsize(min(800, w), min(500, h))
 
-    # -- cards
+    # -- what each game looks like
 
-    def apply_theme(self, name, save=True):
-        t = THEMES[name]
-        self.theme_name, self.theme = name, t
-        st = self.st
-        st.configure(".", background=BG, foreground=FG, fieldbackground=CARD, font=self.f_body,
-                     bordercolor=t["border"], lightcolor=CARD, darkcolor=CARD, troughcolor=CARD, focuscolor=t["hi"])
-        st.configure("Bg.TFrame", background=BG)
-        st.configure("Card.TFrame", background=CARD, bordercolor=t["border"], relief="solid", borderwidth=1)
-        st.configure("Inner.TFrame", background=CARD)
-        st.configure("Dialog.TFrame", background=CARD, bordercolor=t["accent"], relief="solid", borderwidth=2)
-        st.configure("Title.TLabel", background=CARD, foreground=FG, font=self.f_title)
-        st.configure("DTitle.TLabel", background=CARD, foreground=t["hi"], font=(self.fam, 14, "bold"))
-        st.configure("DBad.TLabel", background=CARD, foreground=BAD, font=(self.fam, 14, "bold"))
-        st.configure("DText.TLabel", background=CARD, foreground=FG, font=self.f_body)
-        st.configure("Dim.TLabel", background=BG, foreground=DIM, font=self.f_small)
-        st.configure("CardDim.TLabel", background=CARD, foreground=DIM, font=self.f_small)
-        st.configure("Link.TLabel", background=CARD, foreground=t["hi"], font=self.f_small)
-        st.configure("Tag.TLabel", background=BG, foreground=t["hi"], font=self.f_state)
-        st.configure("Status.TLabel", background=BG, foreground=FG, font=self.f_body)
-        st.configure("Ok.TLabel", background=CARD, foreground=OK, font=self.f_state)
-        st.configure("Warn.TLabel", background=CARD, foreground=WARN, font=self.f_state)
-        st.configure("Off.TLabel", background=CARD, foreground=DIM, font=self.f_state)
-        # Buttons: a bright border and lighter fill show which one the controller is on.
-        st.configure("Accent.TButton", background=t["accent"], foreground=t["on"], font=self.f_btn,
-                     borderwidth=2, bordercolor=t["accent"], lightcolor=t["accent"], darkcolor=t["accent"],
-                     focusthickness=0, padding=(16, 7))
-        st.map("Accent.TButton",
-               background=[("disabled", "#23262e"), ("focus", t["hover"]), ("active", t["hover"])],
-               foreground=[("disabled", "#5b606b")],
-               bordercolor=[("disabled", "#23262e"), ("focus", "#ffffff")],
-               lightcolor=[("disabled", "#23262e"), ("focus", "#ffffff")],
-               darkcolor=[("disabled", "#23262e"), ("focus", "#ffffff")])
-        st.configure("TButton", background="#1d2028", foreground=FG, font=self.f_btn, borderwidth=2,
-                     bordercolor=t["border"], lightcolor="#1d2028", darkcolor="#1d2028", focusthickness=0,
-                     padding=(14, 7))
-        st.map("TButton", background=[("disabled", "#15171d"), ("focus", FOCUS_BG), ("active", "#2a2e38")],
-               foreground=[("disabled", "#4f545e")],
-               bordercolor=[("disabled", "#23262e"), ("focus", t["hi"])],
-               lightcolor=[("focus", t["hi"])], darkcolor=[("focus", t["hi"])])
-        st.configure("Ghost.TButton", background=BG, foreground=DIM, font=self.f_small, borderwidth=2,
-                     bordercolor="#23262e", lightcolor=BG, darkcolor=BG, focusthickness=0, padding=(12, 4))
-        st.map("Ghost.TButton", background=[("focus", FOCUS_BG), ("active", "#1d2028")],
-               foreground=[("disabled", "#3d414a"), ("focus", FG)],
-               bordercolor=[("focus", t["hi"])], lightcolor=[("focus", t["hi"])], darkcolor=[("focus", t["hi"])])
-        st.configure("Row.TButton", background="#1a1d24", foreground=FG, font=self.f_body, borderwidth=2,
-                     bordercolor="#262a33", lightcolor="#1a1d24", darkcolor="#1a1d24", focusthickness=0,
-                     padding=(12, 8), anchor="w", justify="left")
-        st.map("Row.TButton", background=[("focus", FOCUS_BG), ("active", "#232731")],
-               bordercolor=[("focus", t["hi"])], lightcolor=[("focus", t["hi"])], darkcolor=[("focus", t["hi"])])
-        st.configure("Z.Horizontal.TProgressbar", background=t["accent"], troughcolor=CARD,
-                     bordercolor=BG, lightcolor=t["hover"], darkcolor=t["accent"], thickness=6)
-        st.configure("Z.Vertical.TScrollbar", background="#1d2028", troughcolor="#05060a",
-                     bordercolor="#05060a", arrowcolor=DIM, lightcolor="#1d2028", darkcolor="#1d2028",
-                     gripcount=0)
-        st.map("Z.Vertical.TScrollbar", background=[("active", "#2a2e38"), ("!active", "#1d2028")])
-        self.theme_btn.configure(text=f"THEME: {name.upper()}")
-        self.extra_styles()
-        if self.page is None:
-            try:
-                self.images["header"] = tk.PhotoImage(file=asset(t["img"]))
-                self.header.configure(image=self.images["header"], height=230)
-            except tk.TclError:
-                self.header.configure(text=APP.upper(), fg=t["hi"], font=(self.fam, 28, "bold"), height=2)
-        if save:
-            self.cfg["theme"] = name
-            save_config(self.cfg)
+    def load_looks(self, network):
+        """Colours and artwork for every game. network=False: only what's on this computer."""
+        infos = [(g.id, g.info, g.repo_dir) for g in self.games]
+        with self.look_lock:
+            from PIL import Image
+            from concurrent.futures import ThreadPoolExecutor
+            get = lambda i, names: game_file(i[1], i[2], names, network)
+            with ThreadPoolExecutor(8) as pool:
+                themes = list(pool.map(lambda i: get(i, ("launcher/theme.h", "launcher/look.h")), infos))
+                heroes = list(pool.map(lambda i: get(i, ("docs/hero.jpg", "docs/hero.png")), infos))
+                banners = list(pool.map(lambda i: get(i, ("docs/banner.jpg", "docs/banner.png")), infos))
+            seen, pals, arts = [], {}, {}
+            for (gid, info, _), theme, hero, banner in zip(infos, themes, heroes, banners):
+                path, crop = (hero, looks.WHOLE) if hero else \
+                    (banner, looks.CROPS.get(info["repo"].lower(), looks.DEFAULT_CROP)) if banner else \
+                    (asset("zonehammer_banner.png"), looks.HAMMER)
+                if not (hero or banner or network):     # not known yet: no picture rather than a wrong one
+                    pals[gid] = (theme and self.read_theme(theme)) or dict(looks.DEFAULT)
+                    continue
+                stamp = (path, os.path.getmtime(path))
+                have = self.art.get(gid)
+                try:
+                    if not have or have[2] != stamp:
+                        im = Image.open(path)
+                        im.draft("RGB", (1920, 1280))
+                        im = im.convert("RGB")
+                        im.thumbnail((2560, 1600))
+                        have = (im, crop, stamp)
+                except OSError:
+                    have = have or (Image.open(asset("zonehammer_banner.png")).convert("RGB"), looks.HAMMER, stamp)
+                arts[gid] = have
+                pal = self.read_theme(theme) if theme else None
+                # A launcher still wearing an older game's colours, or with none to read: use the art's.
+                if pal is None or any(looks.similar(pal, p) for p in seen):
+                    pal = looks.palette_from_image(have[0]) if hero or banner else dict(looks.DEFAULT)
+                else:
+                    seen.append(pal)
+                pals[gid] = pal
+            changed = pals != self.palettes or {k: v[2] for k, v in arts.items()} != \
+                {k: v[2] for k, v in self.art.items()}
+            self.palettes, self.art = pals, arts
+            if changed:
+                self.shots = {}
+            return changed
 
-    def cycle_theme(self, step):
-        i = THEME_NAMES.index(self.theme_name)
-        self.apply_theme(THEME_NAMES[(i + step) % len(THEME_NAMES)])
+    @staticmethod
+    def read_theme(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return looks.parse_theme(f.read())
+        except OSError:
+            return None
 
-    def update_hints(self):
-        if self.pad.connected:
-            self.hints.configure(text="CONTROLLER:   A  select     B  back     D-PAD / STICK  move     "
-                                      "LB / RB  theme     RIGHT STICK  scroll log" +
-                                      ("     START  update ZoneLauncher" if self.self_update else ""))
-        else:
-            self.hints.configure(text="")
+    def pal(self, g):
+        fixed = looks.THEMES.get(self.cfg.get("look"))
+        return fixed or self.palettes.get(g.id) or looks.DEFAULT
 
-    # -- cards
+    def shot(self, kind, g, w, h, *args):
+        """A picture made from a game's art, kept for next time."""
+        w, h = round(w), round(h)
+        key = (kind, g.id, w, h) + args
+        im = self.shots.get(key)
+        if im is None and g.id in self.art:
+            if len(self.shots) > 90:
+                self.shots = {}
+            art, crop, _ = self.art[g.id]
+            im = looks.tile(art, crop, w, h) if kind == "tile" else looks.hero(art, crop, w, h, *args)
+            self.shots[key] = im
+        return im
 
-    def make_games(self, infos):
+    @property
+    def sel(self):
+        return next((g for g in self.games if g.id == self.sel_id), self.games[0])
+
+    # -- checking for games and updates
+
+    def make_games(self, infos, old=()):
         dirs = self.cfg.get("dirs_win" if WIN else "dirs", {})
-        return [Game(g, dirs.get(g["id"]) or default_folder(g)) for g in infos]
-
-    def build_cards(self):
-        for w in self.grid.winfo_children():
-            w.destroy()
-        self.widgets = {}
-        self.grid.columnconfigure(0, weight=1, uniform="c")
-        self.grid.columnconfigure(1, weight=1, uniform="c")
-        for i, g in enumerate(self.games):
-            self.make_card(self.grid, g, i // 2, i % 2)
-        self.refresh()
-
-    def fit_cards(self):
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        need = self.grid.winfo_reqheight() > self.canvas.winfo_height() + 2
-        if need and not self.card_sb.winfo_ismapped():
-            self.card_sb.pack(side="right", fill="y")
-        elif not need and self.card_sb.winfo_ismapped():
-            self.card_sb.pack_forget()
-            self.canvas.yview_moveto(0)
-
-    def scroll_cards(self, event, d):
-        if (len(self.games) + 1) // 2 > 2 and str(event.widget).startswith(str(self.canvas)):
-            self.canvas.yview_scroll(d, "units")
-
-    def make_card(self, parent, g, row, col):
-        f = ttk.Frame(parent, style="Card.TFrame", padding=(16, 12))
-        f.grid(row=row, column=col, sticky="nsew", padx=6, pady=6)
-        top = ttk.Frame(f, style="Inner.TFrame")
-        top.pack(fill="x")
-        ttk.Label(top, text=g.short.upper(), style="Title.TLabel").pack(side="left")
-        state = ttk.Label(top, text="", style="Off.TLabel")
-        state.pack(side="right")
-        mid = ttk.Frame(f, style="Inner.TFrame")
-        mid.pack(fill="x", pady=(3, 10))
-        folder = ttk.Label(mid, text="", style="CardDim.TLabel")
-        folder.pack(side="left")
-        change = ttk.Label(mid, text="change", style="Link.TLabel", cursor="hand2")
-        change.pack(side="right")
-        change.bind("<Button-1>", lambda e: self.change_folder(g))
-        opn = ttk.Label(mid, text="open", style="Link.TLabel", cursor="hand2")
-        opn.pack(side="right", padx=10)
-        opn.bind("<Button-1>", lambda e: os.path.isdir(g.folder) and open_path(g.folder))
-        btns = ttk.Frame(f, style="Inner.TFrame")
-        btns.pack(fill="x")
-        main = ttk.Button(btns, text="INSTALL", style="Accent.TButton", command=lambda: self.open_game(g))
-        main.pack(side="left")
-        steam = ttk.Button(btns, text="ADD TO STEAM", command=lambda: self.steam(g))
-        steam.pack(side="left", padx=8)
-        play = ttk.Button(btns, text="PLAY", command=lambda: self.play(g))
-        play.pack(side="right")
-        self.widgets[g.info["id"]] = dict(state=state, folder=folder, main=main, steam=steam, play=play)
-
-    def refresh(self):
-        roots = steam_roots()
-        if FROZEN:
-            mine = roots and find_shortcut(roots[0], os.path.abspath(sys.executable)) is not None
-            self.self_btn.configure(text="ZONELAUNCHER IN STEAM" if mine else "ADD ZONELAUNCHER TO STEAM",
-                                    state="disabled" if self.busy or not roots else "normal")
-        if self.self_update:
-            self.update_btn.configure(text=f"UPDATE ZONELAUNCHER TO {self.self_update[0]}",
-                                      state="disabled" if self.busy else "normal")
-            if not self.update_btn.winfo_ismapped():
-                self.update_btn.pack(side="right", padx=(0, 8), before=self.self_btn if FROZEN else self.theme_btn)
-        for g in self.games:
-            w = self.widgets[g.info["id"]]
-            w["folder"].configure(text=home_short(g.folder))
-            inst = g.installed()
-            ver = g.version()
-            latest = (g.latest or "").lstrip("v")
-            mine = self.job and self.job["g"] is g
-            if mine:
-                w["state"].configure(text=f"{self.job['verb'].upper()}  {int(self.job['pct'])}%", style="Warn.TLabel")
-                w["main"].configure(text="SHOW PROGRESS")
-            elif inst:
-                newer = bool(latest and ver and version_tuple(latest) > version_tuple(ver))
-                w["state"].configure(text=(f"v{ver}  →  v{latest} OUT" if newer else
-                                           f"INSTALLED  v{ver}" if ver else "INSTALLED"),
-                                     style="Warn.TLabel" if newer else "Ok.TLabel")
-                w["main"].configure(text=f"UPDATE TO v{latest}" if newer else "UPDATE")
+        old = {g.id: g for g in old}
+        out = []
+        for i in infos:
+            g = old.get(i["id"])
+            if g:
+                g.info = i
             else:
-                w["state"].configure(text="NOT INSTALLED" + (f"  ·  v{latest}" if latest else ""), style="Off.TLabel")
-                w["main"].configure(text="INSTALL")
-            in_steam = inst and roots and find_shortcut(roots[0], g.launcher) is not None
-            w["steam"].configure(text="IN STEAM" if in_steam else "ADD TO STEAM")
-            w["main"].configure(state="normal" if mine or not self.busy else "disabled")
-            w["steam"].configure(state="normal" if inst and not self.busy and roots else "disabled")
-            # Windows runs the launcher itself; Linux needs Steam (and Proton) for it.
-            can_play = inst if WIN else in_steam
-            w["play"].configure(state="normal" if can_play and not self.busy else "disabled")
+                g = Game(i, dirs.get(i["id"]) or default_folder(i))
+            out.append(g)
+        return out
 
-    def check_latest(self):
-        rel = latest_release(SELF_REPO) if FROZEN else None
-        if rel and version_tuple(rel.get("tag_name")) > version_tuple(VERSION):
-            url = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name") == SELF_ASSET), None)
-            if url:
-                self.q.put(("self_update", (rel["tag_name"], url)))
-        found = discover_games()
-        if found:
-            self.q.put(("games", found))
-            time.sleep(0.3)
-        for g in list(self.games):
-            g.latest = latest_tag(g.info["repo"])
-        self.q.put(("refresh", None))
+    def check(self, tell=False):
+        """New games, new releases, a new ZoneLauncher; again every two hours while it's open."""
+        if self.checking:
+            return
+        self.checking = True
+        if tell:
+            self.set_status("Checking for new games and updates...")
+        threading.Thread(target=self.check_latest, args=(tell,), daemon=True).start()
+        if not tell:
+            self.root.after(2 * 3600 * 1000, self.check)
+
+    def check_latest(self, tell):
+        from concurrent.futures import ThreadPoolExecutor
+        ok = False
+        try:
+            if FROZEN:
+                rel = latest_release(SELF_REPO)
+                if rel and version_tuple(rel.get("tag_name")) > version_tuple(VERSION):
+                    url = next((a["browser_download_url"] for a in rel.get("assets", [])
+                                if a.get("name") == SELF_ASSET), None)
+                    if url:
+                        self.q.put(("self_update", (rel["tag_name"], url)))
+            found = discover_games()
+            if found:
+                done = threading.Event()
+                self.q.put(("games", (found, done)))
+                done.wait(5)
+            games = list(self.games)
+            with ThreadPoolExecutor(4) as pool:
+                for g, rel in zip(games, pool.map(lambda g: latest_release(g.info["repo"]), games)):
+                    if rel:
+                        g.latest, g.notes = rel.get("tag_name"), rel.get("body")
+                        ok = True
+            self.q.put(("refresh", None))
+            if self.load_looks(network=True):
+                self.q.put(("draw", None))
+        except Exception:
+            pass
+        self.checking = False
+        if tell:
+            self.q.put(("checked", ok))
 
     def set_games(self, found):
-        if [g["id"] for g in found] == [g.info["id"] for g in self.games] and self.cfg.get("games") == found:
+        if not found or ([g.info for g in self.games] == found and self.cfg.get("games") == found):
             return
+        had = {g.id for g in self.games}
         self.cfg["games"] = found
         save_config(self.cfg)
-        if self.busy:          # don't pull the cards out from under a running install
-            return
-        old = {g.info["id"]: g for g in self.games}
-        had_focus = self.root.focus_get() is not None
-        self.games = self.make_games(found)
+        self.games = self.make_games(found, self.games)
+        if self.sel_id not in [g.id for g in self.games]:
+            self.sel_id = self.games[0].id
+        new = [g.info["name"] for g in self.games if g.id not in had]
+        if new:
+            self.set_status("New game: " + ", ".join(new))
+        self.refresh()
+
+    def refresh(self, draw=True):
+        roots = steam_roots()
+        self.steam_root = roots[0] if roots else None
         for g in self.games:
-            if g.info["id"] in old:
-                g.latest = old[g.info["id"]].latest
-        new = [g.info["name"] for g in self.games if g.info["id"] not in old]
-        self.build_cards()
-        if had_focus and not self.dialogs:
-            self.first_focus()
-        if new and old:
-            self.set_status("New: " + ", ".join(new))
+            g.refresh(self.steam_root)
+        self.self_in_steam = bool(FROZEN and self.steam_root and
+                                  find_shortcut(self.steam_root, os.path.abspath(sys.executable)) is not None)
+        if draw:
+            self.stage.redraw_soon()
+
+    # -- drawing: what every page has
+
+    def draw(self, st):
+        if self.page in ("install", "progress", "finish"):
+            g = self.page_game
+        else:
+            g = self.sel
+        p = st.new_painter(self.pal(g))
+        getattr(self, "draw_" + (self.page or "home"))(st, p, g)
+        for d in self.dialogs:
+            st.flatten(p)
+            self.draw_dialog(st, p, d)
+        return p
+
+    def draw_top(self, st, p, art_under=False):
+        from PIL import Image
+        n = round(40 * st.s)
+        key = ("mark", n)
+        if key not in self.shots:
+            self.shots[key] = self.mark.resize((n, n), Image.LANCZOS)
+        from PIL import ImageChops
+        x, y = p.px(40, 10)
+        under = p.img.crop((x, y, x + n, y + n))
+        p.img.paste(ImageChops.lighter(under, self.shots[key]), (x, y))
+        p.text(94, 30, "ZONELAUNCHER", 24, None, "title", spacing=1)
+
+    def draw_foot(self, st, p, keys):
+        c, y = p.pal, st.H - 23
+        busy = f"{self.job['verb']} {self.job['g'].short}: {int(self.job['pct'])}%" if self.job else ""
+        fresh = self.status if time.time() - self.status_at < 12 else ""
+        p.text(40, y, fresh or busy or f"ZoneLauncher {VERSION}", 14, c["text"] if fresh else c["dim"])
+        x = st.W - 40
+        for k, label in reversed(keys):
+            x -= p.width(label, 14)
+            p.text(x, y, label, 14, c["dim"])
+            kw = max(22, p.width(k, 13, "bold") + 14)
+            x -= kw + 8
+            p.pill(x, y, k, c["text"], c["dim"])
+            x -= 22
+
+    def keys(self, *pairs):
+        """(controller button, keyboard key, what it does), for the one that's in use."""
+        return [(a if self.pad.connected else b, t) for a, b, t in pairs]
+
+    # -- the library
+
+    def status_line(self, g):
+        if self.job and self.job["g"] is g:
+            return f"{self.job['verb']}, {int(self.job['pct'])}% done"
+        if not g.inst:
+            return "Not installed yet. Needs your own disc and about 14 GB"
+        v = f"Version {g.ver} installed" if g.ver else "Installed"
+        if g.new:
+            return f"{v}, {g.new} is out"
+        if not WIN and not g.in_steam:
+            return v + ". Add it to Steam to play it"
+        return v + (", up to date" if g.latest else "")
+
+    def draw_home(self, st, p, g):
+        c, W, hh = p.pal, st.W, st.H - 400
+        im = self.shot("hero", g, st.size[0], hh * st.s, round(st.s, 4), c["bg"])
+        if im:
+            p.img.paste(im, (0, 0))
+        self.draw_top(st, p)
+
+        # Top right: Settings, and ZoneLauncher's own update when there is one.
+        st.button("settings", W - 40 - 84, 12, 84, 36, "Settings", self.show_settings, size=14.5)
+        if self.self_update:
+            t = f"Update ZoneLauncher to {self.self_update[0].lstrip('v')}"
+            w = p.width(t, 14.5, "medium") + 32
+            st.button("selfup", W - 40 - 84 - 10 - w, 12, w, 36, t, self.update_self, enabled=not self.busy,
+                      accent=True, size=14.5)
+
+        # The game: its name, how it stands, and what to do with it.
+        name, lines, size = g.short.upper(), [g.short.upper()], 104
+        while p.width(name, size, "title", 1) > 470 and size > 40:
+            size -= 2
+        words = name.split()
+        if size < 84 and len(words) > 1:
+            cut = min(range(1, len(words)), key=lambda i: max(len(" ".join(words[:i])), len(" ".join(words[i:]))))
+            lines, size = [" ".join(words[:cut]), " ".join(words[cut:])], 82
+            while max(p.width(l, size, "title", 1) for l in lines) > 470 and size > 34:
+                size -= 2
+        total = len(lines) * size * .9 + 150
+        y = 60 + max(0, (hh - 40 - total) / 2) + size * .45
+        for l in lines:
+            p.text(38, y, l, size, None, "title", spacing=1)
+            y += size * .9
+        y += 22 - size * .45
+        p.text(40, y, "RECOMPILED", 28, c["head"], "name", spacing=7)
+        y += 37
+        p.text(40, y, self.status_line(g), 17)
+        y += 28
+
+        mine = self.job and self.job["g"] is g
+        go = lambda: self.focus_main(st)
+        if mine:
+            main = ("SHOW PROGRESS", self.show_progress, True)
+        elif not g.inst:
+            main = ("INSTALL", lambda: self.open_game(g), not self.busy)
+        elif WIN or g.in_steam or not self.steam_root:
+            main = ("PLAY", lambda: self.play(g), WIN or g.in_steam)
+        else:
+            main = ("ADD TO STEAM", lambda: self.steam(g), not self.busy)
+        w = p.width(main[0], 28, "title", 1) + 90
+        st.button("main", 40, y, w, 56, *main, primary=True, default=True)
+        if not mine and g.new:
+            t = f"Update to {g.new}"
+            st.button("update", 52 + w, y, p.width(t, 18, "medium") + 42, 56, t, lambda: self.open_game(g),
+                      enabled=not self.busy, accent=True, size=18)
+
+        # Three panels
+        pw, py = (W - 80 - 24) / 3, hh + 36
+
+        def panel(i, title, line, sub, buttons, middle=False):
+            x = 40 + i * (pw + 12)
+            p.section(x, py, pw, 102, title)
+            bx = x + pw - 18
+            for id, t, cb, on in reversed(buttons):
+                bw = p.width(t, 15, "medium") + 28
+                bx -= bw
+                st.button(id, bx, py + 40, bw, 44, t, cb, enabled=on, size=15)
+                bx -= 8
+            room = bx - x - 18
+            p.text(x + 18, py + 51, p.fit(line, 18, room, "bold", middle), 18, None, "bold")
+            p.text(x + 18, py + 76, p.fit(sub, 15, room), 15, c["dim"])
+
+        latest = (g.latest or "").lstrip("v")
+        vb = [("notes", "What's new", lambda: self.show_notes(g), bool(g.notes))]
+        if g.inst and not g.new:
+            vb.append(("rebuild", "Rebuild", lambda: self.open_game(g), not self.busy))
+        panel(0, "Version", f"{g.ver} to {g.new}" if g.new else (g.ver or latest or "Unknown"),
+              "Update ready" if g.new else "Latest release" if latest else "Can't check right now", vb)
+        room = f"{gb(g.free)} free" if g.free is not None else "Drive not found"
+        fb = [("change", "Change", lambda: self.change_folder(g), not self.busy)]
+        if os.path.isdir(g.folder):
+            fb.insert(0, ("open", "Open", lambda: open_path(g.folder), True))
+        panel(1, "Install folder", home_short(g.folder), room, fb, middle=True)
+        if not self.steam_root:
+            sl, ss, sb = "Steam not found", "Install Steam to add games", "Add to Steam"
+        elif g.in_steam:
+            sl, ss, sb = "In your library", "With its own artwork", "Refresh artwork"
+        else:
+            sl, ss, sb = "Not in your library", "Added with its own artwork" if g.inst else "Install the game first", \
+                "Add to Steam"
+        panel(2, "Steam", sl, ss, [("steam", sb, lambda: self.steam(g),
+                                    bool(g.inst and self.steam_root and not self.busy))])
+
+        # The row of games
+        ty, gap = hh + 174, 12
+        n = max(1, int((W - 80 + gap) // (161 + gap)))
+        tw = (W - 80 - (n - 1) * gap) / n
+        th = 96
+        idx = self.games.index(g)
+        more = len(self.games) > n
+        if more:
+            if idx < self.strip + 1:
+                self.strip = idx - 1
+            if idx > self.strip + n - 2:
+                self.strip = idx - n + 2
+        self.strip = max(0, min(self.strip, len(self.games) - n))
+        for i, t in enumerate(self.games[self.strip:self.strip + n]):
+            self.add_tile(st, p, t, 40 + i * (tw + gap), ty, tw, th, t is g, go)
+        if more:            # where you are in a row that doesn't fit
+            track = W - 80
+            p.rect(40, ty + 157, track, 3, c["panel"])
+            p.rect(40 + track * self.strip / len(self.games), ty + 157, track * n / len(self.games), 3, c["accent"])
+        x_key = [("X", "X", "Update")] if g.new and not self.busy else []
+        start = [("Start", "", "Update ZoneLauncher")] if self.self_update and self.pad.connected else []
+        self.draw_foot(st, p, self.keys(*start, ("A", "Enter", "Select"), *x_key, ("LB", "PgUp", "Previous game"),
+                                        ("RB", "PgDn", "Next game")))
+
+    def add_tile(self, st, p, t, x, y, w, h, on, go):
+        pic = self.shot("tile", t, w * st.s, h * st.s)
+
+        def draw(q, wd, hot, down):
+            c = q.pal
+            if pic:
+                im = pic
+                if not (on or hot):
+                    from PIL import Image
+                    im = Image.blend(Image.new("RGB", pic.size, c["bg"]), pic, .68)
+                q.img.paste(im, q.px(x, y))
+            else:
+                q.rect(x, y, w, h, c["panel"])
+            mine = self.job and self.job["g"] is t
+            if mine:
+                q.rect(x, y + h - 7, w, 7, c["panel"])
+                q.rect(x, y + h - 7, w * self.job["pct"] / 100, 7, c["accent"])
+            q.rect(x, y, w, h, None, c["accent"] if on else looks.mix(c["edge"], "#ffffff", .25) if hot else c["edge"], 2)
+            name = t.short.upper()
+            if q.width(name, 19, "name") > w:
+                name = q.fit(name, 19, w, "name")
+            q.text(x, y + h + 19, name, 19, None, "name", spacing=.3)
+            tag = f"{self.job['verb']} {int(self.job['pct'])}%" if mine else "Update ready" if t.new else \
+                "Installed" if t.inst else "Not installed"
+            q.text(x, y + h + 40, tag, 15, c["head"] if mine or t.new else c["dim"])
+
+        w_ = st.add("tile:" + t.id, x, y, w, h + 48, draw,
+                    (go if on else lambda: self.select(t)), ring=h)
+        return w_
+
+    def focus_main(self, st):
+        st.focus_on("main")
+
+    def select(self, g, focus=None):
+        self.sel_id = g.id
+        if focus:
+            self.stage.focus = focus
+        self.stage.redraw()
+
+    def focused(self, id):
+        """Moving along the row of games shows each one."""
+        if id.startswith("tile:") and self.page is None and not self.dialogs:
+            g = next((g for g in self.games if "tile:" + g.id == id), None)
+            if g and g is not self.sel:
+                self.select(g)
+
+    def prefer(self, old, new):
+        """Going down to the row of games lands on the one that's showing."""
+        return "tile:" + self.sel.id if new.startswith("tile:") and not old.startswith("tile:") else new
+
+    def step_game(self, d):
+        i = (self.games.index(self.sel) + d) % len(self.games)
+        keep = self.stage.focus or ""
+        self.select(self.games[i], "tile:" + self.games[i].id if keep.startswith("tile:") else "main")
+
+    # -- the other pages: the game's art in a strip at the top, then panels
+
+    def draw_frame(self, st, p, g, title, sub, right=""):
+        from PIL import Image
+        c, s = p.pal, st.s
+        key = ("strip", g.id, st.size[0], round(s, 4), c["bg"])
+        im = self.shots.get(key)
+        if im is None:
+            full = self.shot("hero", g, st.size[0], 300 * s, round(s, 4), c["bg"], .4, .22)
+            if full:
+                im = Image.new("RGB", (st.size[0], round(220 * s)), c["bg"])
+                top = full.crop((0, 0, st.size[0], round(220 * s)))
+                fade = Image.new("L", (1, im.height))
+                fade.putdata([int(255 * (1 - looks.ease((i / im.height - .5) / .47))) for i in range(im.height)])
+                im.paste(top, (0, 0), fade.resize(top.size))
+                self.shots[key] = im
+        if im:
+            p.img.paste(im, (0, 0))
+        self.draw_top(st, p)
+        size = 60
+        while p.width(title, size, "title", 1) > 660 and size > 30:
+            size -= 2
+        p.text(39, 124, title, size, None, "title", spacing=1)
+        p.text(40, 172, p.fit(sub, 17, st.W - 80, middle=True), 17)
+
+    def choice(self, st, id, x, y, w, title, sub, on, cb, default=False):
+        def draw(p, wd, hot, down):
+            c = p.pal
+            fill = c["picked"] if on else c["button"]
+            p.rect(x, y, w, 60, looks.mix(fill, "#ffffff", .06) if hot else fill, c["accent"] if on or hot else c["edge"])
+            p.radio(x + 15, y + 21, 18, on, c["head"], c["dim"])
+            p.text(x + 48, y + 21, p.fit(title, 16, w - 62, "bold", True), 16, None, "bold")
+            p.text(x + 48, y + 42, p.fit(sub, 14.5, w - 62, middle=True), 14.5,
+                   looks.mix(c["dim"], c["text"], .5) if on else c["dim"])
+        st.add(id, x, y, w, 60, draw, cb, default=default)
+
+    def checkbox(self, st, id, x, y, text, on, cb):
+        w = st_w = ui.font("body", 16 * st.s).getlength(text) / st.s + 34
+
+        def draw(p, wd, hot, down):
+            c = p.pal
+            if on:
+                p.gradient(x, y + 12, 20, 20, looks.mix(c["accent"], "#ffffff", .16), c["accent"])
+                p.tick(x + 3, y + 15, 14, looks.on_colour(c["accent"]), .16)
+            else:
+                p.rect(x, y + 12, 20, 20, looks.mix(c["bg"], c["panel"], .5))
+            p.rect(x, y + 12, 20, 20, None, c["accent"] if on or hot else c["dim"])
+            p.text(x + 32, y + 22, text, 16)
+        st.add(id, x, y, st_w, 44, draw, cb)
+        return w
+
+    # -- settings
+
+    def show_settings(self):
+        self.open_page("settings", "look:match")
+
+    def draw_settings(self, st, p, g):
+        c, W = p.pal, st.W
+        self.draw_frame(st, p, g, "SETTINGS", "ZoneLauncher " + VERSION)
+        w = (W - 92) / 2
+        p.section(40, 236, w, 412, "Colours")
+        now = self.cfg.get("look") if self.cfg.get("look") in looks.THEMES else None
+        y = 280
+        for key, title, sub in [(None, "Match the game", "Each game in the colours of its own launcher")] + \
+                [(n, n, s) for n, s in (("Lightning", "Electric blue"), ("Rage", "Red"), ("Steel", "Silver"),
+                                        ("Inferno", "Orange"))]:
+            self.choice(st, f"look:{key or 'match'}", 58, y, w - 36, title, sub, key == now,
+                        lambda k=key: self.set_look(k), default=key == now)
+            y += 70
+        x = 52 + w
+
+        def row(y, title, line, sub, id, t, cb, on):
+            p.section(x, y, w, 102, title)
+            bw = p.width(t, 15, "medium") + 32
+            st.button(id, x + w - 18 - bw, y + 40, bw, 44, t, cb, enabled=on, size=15)
+            p.text(x + 18, y + 51, p.fit(line, 18, w - bw - 50, "bold"), 18, None, "bold")
+            p.text(x + 18, y + 76, p.fit(sub, 15, w - bw - 50), 15, c["dim"])
+
+        n = len(self.games)
+        if self.self_update:
+            row(236, "Updates", f"ZoneLauncher {self.self_update[0].lstrip('v')} is out", "It restarts when it's done",
+                "selfup", "Update", self.update_self, not self.busy)
+        else:
+            row(236, "Updates", f"{n} games found", "New recomps are added by themselves", "check",
+                "Checking..." if self.checking else "Check now", lambda: (self.check(tell=True), self.stage.redraw()),
+                not self.checking)
+        row(350, "ZoneLauncher in Steam", "In your library" if self.self_in_steam else "Not in your library",
+            "Opens from Big Picture" if WIN else "Opens from Game Mode", "selfsteam",
+            "Refresh artwork" if self.self_in_steam else "Add to Steam", self.steam_self,
+            bool(FROZEN and self.steam_root and not self.busy))
+        logs = os.path.join(CACHE_DIR, "logs")
+        row(464, "Install logs", "One for every install", "Send the latest with a bug report", "logs", "Open folder",
+            lambda: (os.makedirs(logs, exist_ok=True), open_path(logs)), True)
+        bw = p.width("BACK TO LIBRARY", 28, "title", 1) + 90
+        st.button("back", W - 40 - bw, st.H - 108, bw, 56, "BACK TO LIBRARY", self.show_home, primary=True)
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
+
+    def set_look(self, name):
+        self.cfg["look"] = name
+        save_config(self.cfg)
+        self.stage.redraw()
+
+    # -- dialogs (drawn in the window, so they look right and work with a controller)
+
+    def draw_dialog(self, st, p, d):
+        c = p.pal
+        w = d.get("width", 600)
+        if d["notes"] is not None:
+            lines = []
+            for kind, l in d["notes"]:
+                for n, part in enumerate(p.wrap(l, 16, w - 60 - (18 if l.lstrip().startswith("•") else 0),
+                                                "bold" if kind == "head" else "body")):
+                    ind = 18 if n and l.lstrip().startswith("•") else 0
+                    lines.append((kind, ind, part))
+            room = max(6, int((st.H - 330) // 24))
+            d["max"] = max(0, len(lines) - room)
+            d["up"] = max(0, min(d["up"], d["max"]))
+            show = lines[d["up"]:d["up"] + room]
+            body = min(len(lines), room) * 24
+        else:
+            lines = p.wrap(d["text"], 17, w - 60)
+            body = len(lines) * 25
+        h = 78 + body + 28 + 48 + 26
+        x, y = (st.W - w) / 2, max(20, (st.H - h) / 2 - 20)
+        p.rect(x, y, w, h, c["panel"], c["edge"])
+        col = BAD if d["bad"] else c["accent"]
+        p.gradient(x, y, w * .8, 3, col, c["edge"], across=True)
+        p.text(x + 30, y + 42, p.fit(d["title"].upper(), 30, w - 60, "title"), 30, BAD if d["bad"] else None, "title",
+               spacing=.6)
+        ty = y + 84
+        if d["notes"] is not None:
+            for i, (kind, ind, l) in enumerate(show):
+                p.text(x + 30 + ind, ty + i * 24, l, 16, c["head"] if kind == "head" else None,
+                       "bold" if kind == "head" else "body")
+            if d["max"]:
+                hh = room * 24
+                p.rect(x + w - 16, ty - 10, 4, hh, c["edge"])
+                p.rect(x + w - 16, ty - 10 + hh * d["up"] / len(lines), 4, hh * room / len(lines), c["accent"])
+        else:
+            p.lines(x + 30, ty, lines, 17, height=25)
+        bx, by = x + w - 30, y + h - 26 - 48
+        for i, (label, value) in reversed(list(enumerate(d["buttons"]))):
+            size = 23 if i == 0 else 16
+            text = label.upper() if i == 0 else label
+            bw = max(110, p.width(text, size, "title" if i == 0 else "medium", 1) + 48)
+            bx -= bw
+            st.button(f"dlg{len(self.dialogs)}:{i}", bx, by, bw, 48, text, lambda v=value: d["pick"](v),
+                      primary=i == 0, size=size, default=i == 0)
+            bx -= 12
+
+    def dialog(self, title, text="", buttons=(("OK", True),), bad=False, notes=None, width=600, back=None):
+        """A box over the window. buttons: (label, value) pairs, the first one highlighted;
+        B/Escape gives back (or the last one's value). Returns the value picked."""
+        back = buttons[-1][1] if back is None else back
+        var = tk.BooleanVar(self.root, False)
+        d = dict(title=title, text=text, buttons=buttons, bad=bad, notes=notes, up=0, max=0, width=width,
+                 value=back)
+
+        def pick(v):
+            d["value"] = v
+            var.set(True)
+
+        d["pick"], d["cancel"] = pick, lambda: pick(back)
+        before = self.stage.focus
+        self.dialogs.append(d)
+        self.stage.focus = None
+        self.stage.redraw()
+        self.root.wait_variable(var)
+        self.dialogs = [x for x in self.dialogs if x is not d]
+        self.stage.focus = before
+        self.stage.redraw()
+        return d["value"]
+
+    def info(self, title, text):
+        self.dialog(title, text)
+
+    def error(self, title, text):
+        self.dialog(title, text, bad=True)
+
+    def ask(self, title, text, yes="Yes", no="No"):
+        return bool(self.dialog(title, text, ((yes, True), (no, False))))
+
+    def show_notes(self, g):
+        if self.dialog(f"What's new in {(g.latest or '').lstrip('v')}", notes=plain_notes(g.notes), width=780,
+                       buttons=(("Close", False), ("Open on GitHub", True)), back=False) and g.latest:
+            open_path(f"{PAGES}/{g.info['repo']}/releases/tag/{g.latest}")
+
+    # -- controller / keyboard
+
+    def action(self, a):
+        st = self.stage
+        if a in ("up", "down", "left", "right"):
+            d = self.dialogs[-1] if self.dialogs else None
+            if d and d["max"] and a in ("up", "down"):
+                return self.wheel(-1 if a == "up" else 1)
+            st.move(a)
+        elif a == "a":
+            if st.focus:
+                st.show_ring = True
+                st.refresh_states()
+                st.invoke()
+        elif a == "b":
+            if self.dialogs:
+                self.dialogs[-1]["cancel"]()
+            elif self.page is not None:
+                self.show_home()
+        elif a == "full":
+            self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
+        elif a in ("scroll-", "scroll+"):
+            self.wheel(-1 if a == "scroll-" else 1)
+        elif self.dialogs or self.page is not None:
+            return
+        elif a in ("lb", "rb"):
+            self.step_game(-1 if a == "lb" else 1)
+        elif a == "x" and self.sel.new and not self.busy:
+            self.open_game(self.sel)
+        elif a == "start" and self.self_update and not self.busy:
+            self.update_self()
+
+    def wheel(self, d):
+        if self.dialogs:
+            top = self.dialogs[-1]
+            up = max(0, min(top["max"], top["up"] + d * 2))
+            if up != top["up"]:
+                top["up"] = up
+                self.stage.redraw()
+        elif self.page in ("progress", "finish"):
+            self.log_up = max(0, min(max(0, len(self.log_lines) - 8), self.log_up - d * 3))
+            self.stage.touch("log")
+        elif self.page is None and not self.job_hold():
+            i = self.games.index(self.sel) + d
+            if 0 <= i < len(self.games):
+                self.select(self.games[i])
+
+    def job_hold(self):
+        """A wheel turn is many small ones: take one game at a time."""
+        now = time.monotonic()
+        if now - getattr(self, "_wheel_at", 0) < .14:
+            return True
+        self._wheel_at = now
+        return False
+
+    def poll_pad(self):
+        # Next read first: an action can open a dialog, which waits here until it's closed.
+        self.root.after(16, self.poll_pad)
+        try:
+            acts = self.pad.poll()
+        except Exception:
+            acts = []
+        if any(a in ("connected", "disconnected") for a in acts):
+            self.stage.redraw_soon()
+        # Only when ZoneLauncher is the window in front.
+        if self.root.focus_get() is not None:
+            for a in acts:
+                if a not in ("connected", "disconnected"):
+                    self.action(a)
+                    if a in ("a", "b"):
+                        break          # a dialog may have opened or closed: the rest belong to the next poll
+
+    # -- pages
+
+    def open_page(self, name, focus="go", g=None):
+        self.page, self.page_game = name, g or self.sel
+        self.stage.focus = focus
+        self.log_up = 0
+        self.stage.redraw()
+
+    def show_home(self):
+        if self.page_game is not None and self.page != "settings":
+            self.sel_id = self.page_game.id
+        self.page = self.page_game = None
+        self.stage.focus = "main"
+        self.refresh(draw=False)
+        self.stage.redraw()
 
     def change_folder(self, g):
         if self.busy:
@@ -1620,521 +2054,186 @@ class App:
         # Picking the game's own folder (or the repo inside it) means "it's here".
         if os.path.basename(d).lower() == g.info.get("sub", g.info["repo"]).lower():
             d = os.path.dirname(d)
-        g.folder = d
-        self.cfg.setdefault("dirs_win" if WIN else "dirs", {})[g.info["id"]] = d
-        save_config(self.cfg)
+        self.set_folder(g, d)
         self.refresh()
 
-    # -- dialogs (drawn by ZoneLauncher, so they look right and work with a controller)
-
-    def dialog(self, title, text, buttons=(("OK", True),), bad=False, rows=None, width=520):
-        """A modal box. buttons: (label, value) pairs, first one highlighted; B/Escape
-        picks the last. rows: optional (label, value) list shown as a column of big
-        buttons above them (used to pick a disc). Returns the value picked."""
-        prev = self.active_top().focus_get()
-        top = tk.Toplevel(self.root, bg=BG)
-        top.withdraw()
-        top.title(title)
-        top.transient(self.root)
-        top.resizable(False, False)
-        result = [buttons[-1][1]]
-        frame = ttk.Frame(top, style="Dialog.TFrame", padding=(22, 18))
-        frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=title, style="DBad.TLabel" if bad else "DTitle.TLabel").pack(anchor="w")
-        ttk.Label(frame, text=text, style="DText.TLabel", wraplength=width, justify="left").pack(
-            anchor="w", pady=(8, 14))
-
-        def pick(v):
-            result[0] = v
-            top.destroy()
-
-        first = None
-        if rows:
-            box = ttk.Frame(frame, style="Inner.TFrame")
-            box.pack(fill="x", pady=(0, 14))
-            for label, value in rows:
-                b = ttk.Button(box, text=label, style="Row.TButton", command=lambda v=value: pick(v))
-                b.pack(fill="x", pady=3)
-                first = first or b
-        row = ttk.Frame(frame, style="Inner.TFrame")
-        row.pack(fill="x")
-        made = []
-        for i, (label, value) in enumerate(buttons):
-            b = ttk.Button(row, text=label.upper(), style="Accent.TButton" if i == 0 else "TButton",
-                           command=lambda v=value: pick(v))
-            made.append(b)
-        for b in reversed(made):
-            b.pack(side="right", padx=(8, 0))
-        first = first or made[0]
-        top.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
-        top.update_idletasks()
-        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
-        y = self.root.winfo_rooty() + max(40, (self.root.winfo_height() - h) // 3)
-        top.geometry(f"+{max(0, x)}+{max(0, y)}")
-        top.deiconify()
-        self.dialogs.append((top, buttons[-1][1], pick))
-        try:
-            top.wait_visibility()
-            top.grab_set()
-        except tk.TclError:
-            pass
-        first.focus_force()
-        self.root.wait_window(top)
-        self.dialogs = [d for d in self.dialogs if d[0] is not top]
-        # Back to where the controller was (the window manager may not give focus back by itself).
-        try:
-            if prev is not None and prev.winfo_exists() and prev.winfo_viewable():
-                prev.focus_force()
-            elif not self.dialogs:
-                self.root.focus_force()
-                self.first_focus()
-        except tk.TclError:
-            pass
-        return result[0]
-
-    def info(self, title, text):
-        self.dialog(title, text)
-
-    def error(self, title, text):
-        self.dialog(title, text, bad=True)
-
-    def ask(self, title, text, yes="Yes", no="No"):
-        return bool(self.dialog(title, text, ((yes, True), (no, False))))
-
-    # -- controller / keyboard navigation
-
-    def active_top(self):
-        return self.dialogs[-1][0] if self.dialogs else self.root
-
-    def focusables(self, top):
-        out = []
-
-        def walk(w):
-            for c in w.winfo_children():
-                if isinstance(c, tk.Toplevel):
-                    continue
-                if isinstance(c, ttk.Button):
-                    try:
-                        if c.winfo_viewable() and not c.instate(["disabled"]):
-                            out.append(c)
-                    except tk.TclError:
-                        pass
-                walk(c)
-
-        walk(top)
-        return out
-
-    def first_focus(self):
-        if self.dialogs:
-            return
-        top = self.page if self.page is not None else self.home
-        cands = self.focusables(top)
-        if self.page is None:
-            cards = [w for w in cands if str(w).startswith(str(self.grid))]
-            cands = cards or cands
-        else:
-            accent = [w for w in cands if str(w.cget("style")) == "Accent.TButton"]
-            cands = accent or cands
-        (cands or [self.root])[0].focus_set()
-
-    def move(self, direction):
-        top = self.active_top()
-        cands = self.focusables(top)
-        if not cands:
-            return
-        cur = top.focus_get()
-        if cur not in cands:
-            cands[0].focus_set()
-            self.ensure_visible(cands[0])
-            return
-        vx, vy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[direction]
-        cx = cur.winfo_rootx() + cur.winfo_width() / 2
-        cy = cur.winfo_rooty() + cur.winfo_height() / 2
-        best, best_score = None, None
-        for c in cands:
-            if c is cur:
-                continue
-            dx = c.winfo_rootx() + c.winfo_width() / 2 - cx
-            dy = c.winfo_rooty() + c.winfo_height() / 2 - cy
-            along = dx * vx + dy * vy
-            if along <= 4:
-                continue
-            across = abs(dx * vy - dy * vx)
-            score = along + across * 2.5
-            if best_score is None or score < best_score:
-                best, best_score = c, score
-        if best is not None:
-            best.focus_set()
-            self.ensure_visible(best)
-
-    def ensure_visible(self, w):
-        if not str(w).startswith(str(self.grid)):
-            return
-        self.root.update_idletasks()
-        total = max(1, self.grid.winfo_height())
-        y0 = w.winfo_rooty() - self.grid.winfo_rooty() - 40
-        y1 = y0 + w.winfo_height() + 80
-        view0 = self.canvas.canvasy(0)
-        view1 = view0 + self.canvas.winfo_height()
-        if y0 < view0:
-            self.canvas.yview_moveto(max(0, y0) / total)
-        elif y1 > view1:
-            self.canvas.yview_moveto(max(0, y1 - self.canvas.winfo_height()) / total)
-
-    def action(self, a):
-        if a in ("up", "down", "left", "right"):
-            self.move(a)
-        elif a == "a":
-            w = self.active_top().focus_get()
-            if isinstance(w, ttk.Button) and not w.instate(["disabled"]):
-                w.invoke()
-        elif a == "b":
-            if self.dialogs:
-                top, cancel, pick = self.dialogs[-1]
-                pick(cancel)
-            elif self.page is not None and self.back:
-                self.back()
-        elif a in ("lb", "rb") and not self.dialogs and self.page is None:
-            self.cycle_theme(-1 if a == "lb" else 1)
-        elif a == "start" and not self.dialogs and self.self_update and not self.busy and self.page is None:
-            self.update_self()
-        elif a in ("scroll-", "scroll+"):
-            if self.log_view is not None:
-                self.log_view.yview_scroll(-1 if a == "scroll-" else 1, "units")
-            elif self.page is None:
-                self.canvas.yview_scroll(-1 if a == "scroll-" else 1, "units")
-
-    # -- pages (install, progress, finished)
-
-    def poll_pad(self):
-        # Next read first: an action can open a dialog, which waits here until it's closed.
-        self.root.after(16, self.poll_pad)
-        try:
-            acts = self.pad.poll()
-        except Exception:
-            acts = []
-        if any(a in ("connected", "disconnected") for a in acts):
-            self.update_hints()
-        # Only when ZoneLauncher is the window in front.
-        if self.root.focus_get() is not None:
-            for a in acts:
-                if a not in ("connected", "disconnected"):
-                    self.action(a)
-                    if a in ("a", "b"):
-                        break          # a dialog may have opened or closed: the rest belong to the next poll
+    def set_folder(self, g, folder):
+        g.folder = folder
+        self.cfg.setdefault("dirs_win" if WIN else "dirs", {})[g.id] = folder
+        save_config(self.cfg)
 
     # -- install / update
 
-    def game_header(self, g):
-        """The game's whole banner, centred in a 1000 x 230 header, its edges faded into the black."""
-        key = "banner:" + g.info["repo"]
-        if key not in self.images:
-            try:
-                import base64
-                import io
-                from PIL import Image
-                src = Image.open(game_banner(g.info, g.repo_dir)).convert("RGB")
-                w, h = 1000, 230
-                sc = min(w / src.width, h / src.height)
-                im = src.resize((max(1, round(src.width * sc)), max(1, round(src.height * sc))), Image.LANCZOS)
-                mask = Image.new("L", im.size, 255)
-                edge = max(6, min(im.size) // 12)
-                for i in range(edge):
-                    a = int(255 * ((i + 1) / edge) ** 1.5)
-                    for box in ((i, 0, i + 1, im.height), (im.width - 1 - i, 0, im.width - i, im.height),
-                                (0, im.height - 1 - i, im.width, im.height - i)):
-                        mask.paste(min(a, mask.getpixel((box[0], box[1]))), box)
-                canvas = Image.new("RGB", (w, h), BG)
-                canvas.paste(im, ((w - im.width) // 2, (h - im.height) // 2), mask)
-                buf = io.BytesIO()
-                canvas.save(buf, "PNG")
-                self.images[key] = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
-            except Exception:
-                self.images[key] = None
-        return self.images[key]
-
-    def show_page(self, g, kind, build):
-        if self.page is not None:
-            self.page.destroy()
-        self.log_view = None
-        self.home.pack_forget()
-        img = self.game_header(g)
-        if img is not None:
-            self.header.configure(image=img, height=230)
-        self.page = ttk.Frame(self.root, style="Page.TFrame", padding=(28, 4, 28, 0))
-        self.page.pack(fill="both", expand=True)
-        self.page_kind = kind
-        self.set_status("")
-        build(self.page)
-        self.root.after(50, self.first_focus)
-
-    def show_home(self):
-        if self.page is not None:
-            self.page.destroy()
-            self.page = None
-        self.page_kind = None
-        self.log_view = None
-        self.back = None
-        self.apply_theme(self.theme_name, save=False)
-        self.home.pack(fill="both", expand=True)
-        self.set_status(f"{self.job['g'].short}: {self.job['verb'].lower()}..." if self.job else "Ready.")
-        self.refresh()
-        self.root.after(50, self.first_focus)
-
-    def section(self, parent, title, note=None):
-        f = ttk.Frame(parent, style="Card.TFrame", padding=(16, 12))
-        head = ttk.Frame(f, style="Inner.TFrame")
-        head.pack(fill="x", pady=(0, 8))
-        ttk.Label(head, text=title, style="PSec.TLabel").pack(side="left")
-        if note:
-            ttk.Label(head, text=note, style="PNote.TLabel").pack(side="right")
-        return f
-
     def open_game(self, g):
         if self.job and self.job["g"] is g:
-            return self.progress_page()
+            return self.show_progress()
         if self.busy:
-            return self.info("One at a time", f"{self.job['g'].short} is installing. Its card shows how far it is.")
-        self.install_page(g)
-
-    def install_page(self, g, keep=None):
+            return self.info("One at a time", "Something else is still running. Try again when it's done.")
+        g.refresh(self.steam_root)
         update = g.has_source() or g.installed()
-        latest = (g.latest or latest_tag(g.info["repo"]) or "").lstrip("v")
-        sel = keep or {"iso": None, "base": None, "folder": g.folder, "steam": True, "desktop": WIN,
-                       "delete_iso": False}
-        self.sel = sel
         name = os.path.basename(default_folder(g.info).rstrip("\\/"))
-        if keep is not None and "isos" in keep:
-            isos = keep["isos"]
+        sel = {"iso": None, "base": None, "folder": g.folder, "steam": bool(self.steam_root), "desktop": WIN,
+               "delete_iso": False, "update": update, "disc": g.has_disc(), "isos": None, "name": name}
+        sel["need"] = 6 << 30 if update or sel["disc"] else 14 << 30
+        sel["locs"] = list_locations()
+        here = os.path.normcase(os.path.dirname(g.folder.rstrip("\\/"))).rstrip("\\/")
+        for _, base, _, _ in sel["locs"]:
+            if os.path.normcase(base).rstrip("\\/") == here:
+                sel["base"] = base
+        if sel["base"] is None and sel["locs"] and not os.path.isdir(g.folder):
+            sel["base"] = sel["locs"][0][1]
+            sel["folder"] = os.path.join(sel["base"], name)
+        self.inst = sel
+        if not update and not sel["disc"]:
+            def look():
+                self.q.put(("isos", (sel, find_isos(g.info["name"]))))
+            threading.Thread(target=look, daemon=True).start()
+        self.open_page("install", "go", g)
+
+    def draw_install(self, st, p, g):
+        c, W, sel = p.pal, st.W, self.inst
+        update, disc = sel["update"], sel["update"] or sel["disc"]
+        self.draw_frame(st, p, g, ("UPDATE " if update else "INSTALL ") + g.short.upper(),
+                        "Gets the latest version and rebuilds it. Your saves and settings stay" if update else
+                        f"Goes to {home_short(sel['folder'])}")
+        w = (W - 92) / 2
+        x2, top, ph = 52 + w, 236, 254 if not update else 122
+
+        p.section(40, top, w, ph, "Your disc" if disc else "1. Your disc image")
+        if disc:
+            p.text(58, top + 62, "Not needed this time", 18, None, "bold")
+            p.lines(58, top + 90, p.wrap("The game's files are already in this install.", 16, w - 36), 16, c["dim"])
         else:
-            isos = [] if update or g.has_disc() else find_isos(g.info["name"])
-            sel["isos"] = isos
-        if keep is None and isos and isos[0][2] > 0:
-            sel["iso"] = isos[0][0]
-        locs = list_locations()
-        here = os.path.normcase(os.path.dirname(g.folder.rstrip("\\/")))
-        if keep is None:
-            for _, base, _, _ in locs:
-                if os.path.normcase(base).rstrip("\\/") == here.rstrip("\\/"):
-                    sel["base"] = base
-        if keep is not None:
-            pass
-        elif sel["base"] is None and locs and not os.path.isdir(g.folder):
-            sel["base"] = locs[0][1]
-            sel["folder"] = os.path.join(locs[0][1], name)
-        need = 6 << 30 if (update or g.has_disc()) else 14 << 30
+            isos, y = sel["isos"], top + 40
+            if isos is None:
+                p.text(58, y + 26, "Looking for disc images...", 16, c["dim"])
+                y += 136
+            elif not isos:
+                p.lines(58, y + 22, p.wrap("No disc images (.iso) found in your home folder, Downloads, Games or on "
+                                           "other drives.", 16, w - 36), 16, c["dim"])
+                y += 136
+            for i, (path, size, score) in enumerate((isos or [])[:2]):
+                self.choice(st, f"iso{i}", 58, y, w - 36, os.path.basename(path),
+                            f"{home_short(os.path.dirname(path))}, {gb(size)}" +
+                            (". Looks like the right one" if score else ""), path == sel["iso"],
+                            lambda f=path: self.pick(iso=f))
+                y += 68
+            st.button("browse", 58, top + ph - 62, 210, 44, "Browse for a disc image", lambda: self.browse_iso(g))
+            if isos and len(isos) > 2:
+                t = f"Show {len(isos) - 2} more"
+                st.button("isomore", 280, top + ph - 62, p.width(t, 16, "medium") + 36, 44, t,
+                          lambda: (sel.__setitem__("isos", isos[2:] + isos[:2]), st.redraw()))
 
-        def build(p):
-            top = ttk.Frame(p, style="Page.TFrame")
-            top.pack(fill="x")
-            ttk.Label(top, text=("UPDATE " if update else "INSTALL ") + g.short.upper(), style="PTitle.TLabel").pack(
-                side="left")
-            ver = g.version()
-            vtext = (f"v{ver} installed   →   v{latest}" if update and ver and latest else
-                     f"latest release v{latest}" if latest else "")
-            ttk.Label(top, text=vtext, style="PSub.TLabel").pack(side="right", pady=(10, 0))
-            ttk.Label(p, text=(f"Gets the latest {g.info['name']} and rebuilds it. Your saves and settings stay; "
-                               "it takes 2 to 30 minutes." if update else
-                               f"Builds {g.info['name']} on this computer from your own disc. The first build takes "
-                               "10 to 30 minutes."), style="PSub.TLabel").pack(anchor="w", pady=(0, 10))
-            body = ttk.Frame(p, style="Page.TFrame")
-            body.pack(fill="x")
-            body.columnconfigure(0, weight=1, uniform="b")
-            body.columnconfigure(1, weight=1, uniform="b")
+        p.section(x2, top, w, ph, "Installed in" if update else "Where to install it" if disc else "2. Where to install it")
+        if update:
+            p.text(x2 + 18, top + 62, p.fit(home_short(g.folder), 18, w - 36, "bold", True), 18, None, "bold")
+            if g.ver and g.latest:
+                new = g.latest.lstrip("v")
+                p.text(x2 + 18, top + 90, f"Version {g.ver} now, {new} after this" if g.new else
+                       f"Version {g.ver}, rebuilt from the latest release", 16, c["dim"])
+        else:
+            locs, y = list(sel["locs"]), top + 40
+            pos = next((i for i, l in enumerate(locs) if l[1] == sel["base"]), 0)
+            first = max(0, min(sel.get("loc_at", max(0, pos - 1)), len(locs) - 2))
+            rows = locs[first:first + 2]
+            own = sel["base"] is None or sel["base"] not in [l[1] for l in locs]
+            if own:
+                rows = [("Your own choice", None, free_space(sel["folder"]) or 0, 0)] + rows[:1]
+            for label, base, free, total in rows:
+                label = re.sub(r"\s{2,}", " ", label)
+                self.choice(st, f"loc:{base}", x2 + 18, y, w - 36, label,
+                            f"{gb(free)} free of {gb(total)}" if total else f"{home_short(sel['folder'])}, {gb(free)} free",
+                            base == sel["base"] or (base is None and own),
+                            (lambda b=base: self.pick(base=b, folder=os.path.join(b, sel["name"]))) if base else
+                            (lambda: None))
+                y += 68
+            st.button("folder", x2 + 18, top + ph - 62, 202, 44, "Choose another folder", lambda: self.browse_folder(g))
+            if len(locs) > 2 - own:
+                st.button("locmore", x2 + 232, top + ph - 62, 130, 44, "More drives",
+                          lambda: (sel.__setitem__("loc_at", (first + 2) % len(locs) if first + 2 < len(locs) else 0),
+                                   st.redraw()))
 
-            # 1. Disc
-            if update or g.has_disc():
-                left = self.section(body, "YOUR DISC")
-                ttk.Label(left, text="Not needed: the game's files are already in this install.",
-                          style="PText.TLabel", wraplength=400).pack(anchor="w")
-                ttk.Label(left, text=f"Installed in {home_short(g.folder)}", style="PNote.TLabel").pack(
-                    anchor="w", pady=(6, 0))
-            else:
-                left = self.section(body, "1   YOUR DISC", f"{len(isos)} found" if isos else None)
-                rows = ttk.Frame(left, style="Inner.TFrame")
-                rows.pack(fill="x")
-                self.iso_btns = []
+        oy = top + ph + 12
+        p.section(40, oy, W - 80, 92, "When it is done" if disc else "3. When it is done")
+        x = 58
+        opts = [("steam", "Add to Steam")] if self.steam_root and not g.in_steam else []
+        if WIN:
+            opts.append(("desktop", "Desktop shortcut"))
+        if not disc:
+            opts.append(("delete_iso", "Delete the disc image"))
+        for k, t in opts:
+            x += self.checkbox(st, "opt:" + k, x, oy + 40, t, sel[k], lambda k=k: self.pick(**{k: not sel[k]})) + 46
+        if not opts:
+            p.text(58, oy + 60, "It is already in your Steam library, so there is nothing else to do.", 16, c["dim"])
 
-                def pick_iso(path):
-                    sel["iso"] = path
-                    for b, pth in self.iso_btns:
-                        b.configure(style="Picked.TButton" if pth == path else "Pick.TButton")
-                    check()
+        free, problem = free_space(sel["folder"]), None
+        if not disc and not sel["iso"]:
+            problem = "Pick your disc image first"
+        elif free is None:
+            problem = "That drive isn't there"
+        elif free < sel["need"]:
+            problem = f"Not enough space: {gb(free)} free, about {sel['need'] >> 30} GB needed"
+        by = st.H - 108
+        p.text(40, by + 28, problem or f"Needs about {sel['need'] >> 30} GB. You have {gb(free)} free. "
+               f"Takes {'2 to 30' if update else '10 to 30'} minutes.", 16, BAD if problem else c["dim"])
+        t = "UPDATE" if update else "INSTALL"
+        bw = p.width(t, 28, "title", 1) + 90
+        st.button("go", W - 40 - bw, by, bw, 56, t, lambda: self.start_install(g), primary=True, default=True,
+                  enabled=(disc or bool(sel["iso"])) and free is not None)
+        st.button("cancel", W - 40 - bw - 12 - 106, by, 106, 56, "Cancel", self.show_home)
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
 
-                shown = isos[:4]
-                if sel["iso"] and sel["iso"] not in [i[0] for i in shown]:
-                    shown = [(sel["iso"], os.path.getsize(sel["iso"]), 1)] + shown[:3]
-                for path, size, score in shown:
-                    tag = "   ·   MATCHES " + g.short.upper() if score else ""
-                    b = ttk.Button(rows, text=f"{os.path.basename(path)}\n{home_short(os.path.dirname(path))}   ·   "
-                                              f"{gb(size)}{tag}",
-                                   style="Picked.TButton" if path == sel["iso"] else "Pick.TButton",
-                                   command=lambda pth=path: pick_iso(pth))
-                    b.pack(fill="x", pady=2)
-                    self.iso_btns.append((b, path))
-                if not shown:
-                    ttk.Label(rows, text="No disc images (.iso) found in your home folder, Downloads, Games or on "
-                                         "other drives.", style="PText.TLabel", wraplength=400).pack(anchor="w")
+    def pick(self, **k):
+        self.inst.update(k)
+        self.stage.redraw()
 
-                def browse():
-                    f = filedialog.askopenfilename(
-                        title=f"Your {g.short} disc image", initialdir=self.cfg.get("iso_dir") or os.path.expanduser("~"),
-                        filetypes=[("Xbox 360 disc images", "*.iso *.ISO"), ("All files", "*")])
-                    if f:
-                        f = os.path.normpath(f)
-                        self.cfg["iso_dir"] = os.path.dirname(f)
-                        save_config(self.cfg)
-                        if f not in [pth for _, pth in self.iso_btns]:
-                            isos[:] = [i for i in isos if i[0] != f]
-                            isos.insert(0, (f, os.path.getsize(f), 0))
-                            sel["iso"] = f
-                            self.install_page(g, keep=sel)
-                        else:
-                            pick_iso(f)
+    def browse_iso(self, g):
+        f = filedialog.askopenfilename(
+            title=f"Your {g.short} disc image", initialdir=self.cfg.get("iso_dir") or os.path.expanduser("~"),
+            filetypes=[("Xbox 360 disc images", "*.iso *.ISO"), ("All files", "*")])
+        if f:
+            f = os.path.normpath(f)
+            self.cfg["iso_dir"] = os.path.dirname(f)
+            save_config(self.cfg)
+            rest = [i for i in self.inst["isos"] or [] if i[0] != f]
+            self.pick(iso=f, isos=[(f, os.path.getsize(f), 0)] + rest, browsed=True)
 
-                ttk.Button(left, text="BROWSE...", style="TButton", command=browse).pack(anchor="w", pady=(8, 0))
-            left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+    def browse_folder(self, g):
+        sel = self.inst
+        d = filedialog.askdirectory(title=f"Where to install {g.short}", mustexist=False,
+                                    initialdir=os.path.dirname(sel["folder"]) or os.path.expanduser("~"))
+        if d:
+            d = os.path.normpath(d)
+            same = os.path.basename(d).lower() == sel["name"].lower()
+            base = next((b for _, b, _, _ in sel["locs"] if same_path(b, d)), None)
+            self.pick(base=base, folder=d if same else os.path.join(d, sel["name"]))
 
-            # 2. Location
-            right = self.section(body, ("2   " if not (update or g.has_disc()) else "") + "INSTALL LOCATION",
-                                 f"needs about {gb(need)}")
-            if update:
-                ttk.Label(right, text=home_short(g.folder), style="PText.TLabel", wraplength=400).pack(anchor="w")
-                try:
-                    free = shutil.disk_usage(g.folder).free
-                    ttk.Label(right, text=f"{gb(free)} free on that drive", style="PNote.TLabel").pack(anchor="w",
-                                                                                                    pady=(6, 0))
-                except OSError:
-                    pass
-            else:
-                rows = ttk.Frame(right, style="Inner.TFrame")
-                rows.pack(fill="x")
-                self.loc_btns = []
-
-                def pick_loc(base, folder=None):
-                    sel["base"] = base
-                    sel["folder"] = folder or os.path.join(base, name)
-                    for b, bs in self.loc_btns:
-                        b.configure(style="Picked.TButton" if bs == base else "Pick.TButton")
-                    check()
-
-                for label, base, free, total in locs[:4]:
-                    b = ttk.Button(rows, text=f"{label}\n{gb(free)} free of {gb(total)}",
-                                   style="Picked.TButton" if base == sel["base"] else "Pick.TButton",
-                                   command=lambda bs=base: pick_loc(bs))
-                    b.pack(fill="x", pady=2)
-                    self.loc_btns.append((b, base))
-
-                def other():
-                    d = filedialog.askdirectory(title=f"Where to install {g.short}", mustexist=False,
-                                                initialdir=os.path.dirname(sel["folder"]) or os.path.expanduser("~"))
-                    if not d:
-                        return
-                    d = os.path.normpath(d)
-                    folder = d if os.path.basename(d).lower() == name.lower() else os.path.join(d, name)
-                    pick_loc(d, folder)
-
-                ttk.Button(right, text="OTHER FOLDER...", style="TButton", command=other).pack(anchor="w", pady=(8, 0))
-                self.dest = ttk.Label(right, text="", style="PText.TLabel", wraplength=420)
-                self.dest.pack(anchor="w", pady=(8, 0))
-            right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-
-            # 3. Options
-            opts = self.section(p, ("3   " if not (update or g.has_disc()) else "") + "OPTIONS")
-            opts.pack(fill="x", pady=(12, 0))
-            orow = ttk.Frame(opts, style="Inner.TFrame")
-            orow.pack(fill="x")
-            self.opt_btns = {}
-
-            def toggle(key):
-                sel[key] = not sel[key]
-                paint_opts()
-
-            items = [("steam", "Add to Steam when it's done")]
-            if WIN:
-                items.append(("desktop", "Desktop shortcut"))
-            if not (update or g.has_disc()):
-                items.append(("delete_iso", "Delete the disc image afterwards"))
-            for key, label in items:
-                b = ttk.Button(orow, text="", style="Pick.TButton", command=lambda k=key: toggle(k))
-                b.pack(side="left", padx=(0, 8))
-                self.opt_btns[key] = (b, label)
-
-            def paint_opts():
-                for key, (b, label) in self.opt_btns.items():
-                    b.configure(text=f"{'ON ' if sel[key] else 'OFF'}    {label}",
-                                style="Picked.TButton" if sel[key] else "Pick.TButton")
-
-            paint_opts()
-
-            # Bottom bar
-            bottom = ttk.Frame(p, style="Page.TFrame")
-            bottom.pack(fill="x", pady=(14, 0))
-            self.check_lbl = ttk.Label(bottom, text="", style="POk.TLabel")
-            self.check_lbl.pack(side="left")
-            self.go_btn = ttk.Button(bottom, text=("UPDATE " if update else "INSTALL ") + g.short.upper(),
-                                     style="Accent.TButton", command=lambda: self.start_install(g, update))
-            ttk.Button(bottom, text="CANCEL", style="TButton", command=self.show_home).pack(side="right")
-            self.go_btn.pack(side="right", padx=(0, 8))
-
-            def check():
-                folder = sel["folder"]
-                probe = folder
-                while probe and not os.path.exists(probe):
-                    parent = os.path.dirname(probe)
-                    if parent == probe:
-                        break
-                    probe = parent
-                try:
-                    free = shutil.disk_usage(probe).free
-                except OSError:
-                    free = None
-                if not update:
-                    self.dest.configure(text=f"Installs to   {home_short(folder)}")
-                problems = []
-                if not update and not g.has_disc() and not sel["iso"]:
-                    problems.append("Pick your disc")
-                if free is not None and free < need:
-                    problems.append(f"Not enough space: {gb(free)} free, about {gb(need)} needed")
-                if problems:
-                    self.check_lbl.configure(text="   ·   ".join(problems), style="PBad.TLabel")
-                else:
-                    self.check_lbl.configure(text=f"Ready   ·   {gb(free)} free" if free is not None else "Ready",
-                                             style="POk.TLabel")
-                self.go_btn.configure(state="disabled" if not update and not g.has_disc() and not sel["iso"]
-                                      else "normal")
-
-            check()
-
-        self.back = self.show_home
-        self.show_page(g, "install", build)
-
-    def start_install(self, g, update):
-        sel = self.sel
+    def start_install(self, g):
+        sel = self.inst
+        update = sel["update"]
         if self.busy:
             return
         if not WIN:
-            py = shutil.which("python3", path=child_env().get("PATH"))
-            if not py:
-                return self.error("python3 is missing", "python3 isn't installed. It comes with SteamOS and Bazzite; "
-                                                        "elsewhere install it with your package manager.")
-            if not shutil.which("git", path=child_env().get("PATH")):
-                return self.error("git is missing", "git isn't installed. It comes with SteamOS and Bazzite; "
-                                                    "elsewhere install it with your package manager.")
+            for tool in ("python3", "git"):
+                if not shutil.which(tool, path=child_env().get("PATH")):
+                    return self.error(f"{tool} is missing", f"{tool} isn't installed. It comes with SteamOS and Bazzite; "
+                                                            "elsewhere install it with your package manager.")
         folder = sel["folder"]
+        free = free_space(folder)
+        if free is not None and free < sel["need"] and not self.ask(
+                "Low on space", f"There's {gb(free)} free and it needs about {sel['need'] >> 30} GB. It may stop part way.",
+                "Try anyway", "Go back"):
+            return
         if not update:
             repo = os.path.join(folder, g.info.get("sub", g.info["repo"]))
             if os.path.isdir(repo) and os.listdir(repo) and not os.path.isdir(os.path.join(repo, ".git")):
                 return self.error("Folder in use", f"{repo} already has other files in it. Choose another place.")
-        if os.path.normcase(folder) != os.path.normcase(g.folder):
-            g.folder = folder
-            self.cfg.setdefault("dirs_win" if WIN else "dirs", {})[g.info["id"]] = folder
-            save_config(self.cfg)
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError as e:
             return self.error("Can't use that folder", f"{folder}: {e.strerror or e}")
+        if os.path.normcase(folder) != os.path.normcase(g.folder):
+            self.set_folder(g, folder)
         iso = None if g.has_disc() else sel["iso"]
         self.job = {"g": g, "verb": "Updating" if update else "Installing", "stage": 0, "pct": 0.0,
                     "started": time.time(), "opts": dict(sel), "iso": iso, "cancel": False, "proc": None,
@@ -2145,139 +2244,109 @@ class App:
         self.logfile = open(os.path.join(CACHE_DIR, "logs", f"{g.info['repo']}-{time.strftime('%Y%m%d-%H%M%S')}.log"),
                             "w", encoding="utf-8", errors="replace")
         threading.Thread(target=self.run_job, args=(g,), daemon=True).start()
-        self.progress_page()
-        self.root.after(1000, self.tick)
-
-    STEPS = [("tools", "Getting the build tools"), ("source", "Downloading the source code"),
-             ("disc", "Reading the game files"), ("recompile", "Recompiling the game"),
-             ("build", "Building")]
-    STEP_RANGE = [(0, 8), (8, 18), (18, 34), (34, 46), (46, 99)]
-
-    def progress_page(self):
-        j = self.job
-        g = j["g"]
-
-        def build(p):
-            top = ttk.Frame(p, style="Page.TFrame")
-            top.pack(fill="x")
-            ttk.Label(top, text=f"{j['verb'].upper()} {g.short.upper()}", style="PTitle.TLabel").pack(side="left")
-            self.pct_lbl = ttk.Label(top, text="", style="Pct.TLabel")
-            self.pct_lbl.pack(side="right")
-            ttk.Label(p, text=f"to {home_short(g.folder)}", style="PSub.TLabel").pack(anchor="w", pady=(0, 10))
-            self.bar = ttk.Progressbar(p, mode="determinate", maximum=100, style="Big.Horizontal.TProgressbar")
-            self.bar.pack(fill="x")
-            info = ttk.Frame(p, style="Page.TFrame")
-            info.pack(fill="x", pady=(6, 10))
-            self.now_lbl = ttk.Label(info, text="", style="PDim.TLabel")
-            self.now_lbl.pack(side="left")
-            self.time_lbl = ttk.Label(info, text="", style="PDim.TLabel")
-            self.time_lbl.pack(side="right")
-            steps = self.section(p, "STEPS")
-            steps.pack(fill="x")
-            self.step_rows = []
-            for i, (_, label) in enumerate(self.STEPS):
-                r = ttk.Frame(steps, style="Inner.TFrame")
-                r.pack(fill="x", pady=3)
-                c = tk.Canvas(r, width=22, height=22, bg=CARD, highlightthickness=0, bd=0)
-                c.pack(side="left")
-                lbl = ttk.Label(r, text=label, style="Step.TLabel")
-                lbl.pack(side="left", padx=10)
-                st = ttk.Label(r, text="", style="StepState.TLabel")
-                st.pack(side="right")
-                self.step_rows.append((c, lbl, st))
-            self.details = tk.Frame(p, bg=BG, highlightthickness=1, highlightbackground=self.theme["border"])
-            self.log_view = tk.Text(self.details, bg="#05060a", fg="#b8bec8", relief="flat", bd=8, height=8,
-                                    font=("Consolas" if WIN else "monospace", 9), wrap="char", state="disabled",
-                                    highlightthickness=0, takefocus=0)
-            sb = ttk.Scrollbar(self.details, command=self.log_view.yview, style="Z.Vertical.TScrollbar")
-            self.log_view.configure(yscrollcommand=sb.set)
-            sb.pack(side="right", fill="y")
-            self.log_view.pack(side="left", fill="both", expand=True)
-            self.log_view.configure(state="normal")
-            self.log_view.insert("end", "\n".join(self.log_lines))
-            self.log_view.see("end")
-            self.log_view.configure(state="disabled")
-            bottom = ttk.Frame(p, style="Page.TFrame")
-            bottom.pack(side="bottom", fill="x", pady=(10, 0))
-            self.det_btn = ttk.Button(bottom, text="SHOW DETAILS", style="TButton", command=self.toggle_details)
-            self.det_btn.pack(side="left")
-            ttk.Button(bottom, text="CANCEL", style="TButton", command=self.cancel).pack(side="right")
-            ttk.Button(bottom, text="KEEP GOING IN THE BACKGROUND", style="Accent.TButton",
-                       command=self.show_home).pack(side="right", padx=(0, 8))
-            if self.cfg.get("details"):
-                self.details.pack(fill="both", expand=True, pady=(10, 0), before=bottom)
-                self.det_btn.configure(text="HIDE DETAILS")
-            self.paint_progress()
-
-        self.back = self.show_home
-        self.show_page(g, "progress", build)
-
-    def toggle_details(self):
-        if self.details.winfo_ismapped():
-            self.details.pack_forget()
-            self.det_btn.configure(text="SHOW DETAILS")
-            self.cfg["details"] = False
-        else:
-            self.details.pack(fill="both", expand=True, pady=(10, 0), before=self.det_btn.master)
-            self.det_btn.configure(text="HIDE DETAILS")
-            self.log_view.see("end")
-            self.cfg["details"] = True
-        save_config(self.cfg)
-
-    def paint_step(self, c, state):
-        c.delete("all")
-        t = self.theme
-        if state == "done":
-            c.create_oval(2, 2, 20, 20, fill=OK, outline=OK)
-            c.create_line(6, 11, 9.5, 15, 16, 7, fill="#08140c", width=2.4, capstyle="round", joinstyle="round")
-        elif state == "active":
-            c.create_oval(2, 2, 20, 20, outline=t["accent"], width=2)
-            r = 4 + (int(time.time() * 2) % 2)
-            c.create_oval(11 - r, 11 - r, 11 + r, 11 + r, fill=t["accent"], outline=t["accent"])
-        elif state == "failed":
-            c.create_oval(2, 2, 20, 20, fill=BAD, outline=BAD)
-            c.create_line(7, 7, 15, 15, fill="#1a0505", width=2.4, capstyle="round")
-            c.create_line(15, 7, 7, 15, fill="#1a0505", width=2.4, capstyle="round")
-        else:
-            c.create_oval(3, 3, 19, 19, outline="#3a3f4a", width=2)
-
-    def paint_progress(self):
-        j = self.job
-        if j is None or self.page_kind != "progress":
-            return
-        failed = j["rc"] not in (None, 0)
-        for i, (c, lbl, st) in enumerate(self.step_rows):
-            if i < j["stage"] or (j["rc"] == 0):
-                state, text, style = "done", "Done", "StepDone.TLabel"
-            elif i == j["stage"]:
-                state, text, style = ("failed", "Failed", "StepOn.TLabel") if failed else \
-                    ("active", "In progress", "StepOn.TLabel")
-            else:
-                state, text, style = "pending", "", "Step.TLabel"
-            self.paint_step(c, state)
-            lbl.configure(style=style)
-            st.configure(text=text)
-        self.bar.configure(value=j["pct"])
-        self.pct_lbl.configure(text=f"{int(j['pct'])}%")
-        last = j["last"].strip()
-        self.now_lbl.configure(text=(last[:110] + "...") if len(last) > 110 else last)
-        mins, secs = divmod(int(time.time() - j["started"]), 60)
-        self.time_lbl.configure(text=f"{mins}:{secs:02d} elapsed")
-
-    def tick(self):
-        if self.job is None or self.job["rc"] is not None:
-            return
-        self.paint_progress()
-        if self.page is None:
-            self.refresh_job_card()
+        self.show_progress()
         self.root.after(500, self.tick)
 
-    def refresh_job_card(self):
-        j = self.job
-        if j:
-            w = self.widgets.get(j["g"].info["id"])
-            if w:
-                w["state"].configure(text=f"{j['verb'].upper()}  {int(j['pct'])}%", style="Warn.TLabel")
+    STEPS = [("tools", "Get the build tools"), ("source", "Download the source code"),
+             ("disc", "Read the game files"), ("recompile", "Recompile the game"),
+             ("build", "Build")]
+    STEP_RANGE = [(0, 8), (8, 18), (18, 34), (34, 46), (46, 99)]
+
+    def show_progress(self):
+        if self.job:
+            self.open_page("progress", "home", self.job["g"])
+
+    def draw_log(self, st, x, y, w, h):
+        """The end of the log (or further up, once scrolled)."""
+        def draw(p, wd, hot, down):
+            n = int(h // 24)
+            lines = self.log_lines[:]
+            while lines and not lines[-1].strip():
+                lines.pop()
+            self.log_up = min(self.log_up, max(0, len(lines) - n))
+            end = len(lines) - self.log_up
+            for i, l in enumerate(lines[max(0, end - n):end]):
+                l = l.replace("\t", "    ")[:400]
+                p.text(x, y + 12 + i * 24, p.fit(l, 14, w, "mono", True), 14, looks.mix(p.pal["dim"], p.pal["text"], .35),
+                       "mono")
+        st.add("log", x, y, w, h, draw)
+
+    def draw_progress(self, st, p, g):
+        W, j = st.W, self.job or self.job_done
+        self.draw_frame(st, p, g, f"{j['verb'].upper()} {g.short.upper()}",
+                        "You can go back to the library while this runs")
+        show = self.cfg.get("details", True)
+
+        def percent(q, wd, hot, down):
+            q.text(W - 40, 148, f"{int(j['pct'])}%", 64, None, "title", "r")
+
+        def bar(q, wd, hot, down):
+            k = q.pal
+            q.rect(40, 244, W - 80, 16, k["panel"], k["edge"])
+            q.gradient(40, 244, (W - 80) * j["pct"] / 100, 16, looks.mix(k["accent"], "#ffffff", .14),
+                       looks.mix(k["accent"], "#000000", .2))
+            mins, secs = divmod(int(time.time() - j["started"]), 60)
+            t = f"{mins}:{secs:02d} so far"
+            q.text(W - 40, 280, t, 15, k["dim"], anchor="r")
+            q.text(40, 280, q.fit(j["last"].strip(), 15, W - 80 - q.width(t, 15) - 40), 15, k["dim"])
+
+        st.add("percent", W - 190, 108, 150, 76, percent)
+        st.add("bar", 40, 244, W - 80, 50, bar)
+        top, h = 316, st.H - 316 - 128
+        sw = (W - 92) * 5 / 12 if show else W - 80
+        p.section(40, top, sw, h, "Steps")
+        st.add("steps", 58, top + 42, sw - 36, 230, lambda q, wd, hot, down: self.draw_steps(q, 58, top + 42, sw - 36, j))
+        if show:
+            p.section(52 + sw, top, W - 92 - sw, h, "Details")
+            self.draw_log(st, 70 + sw, top + 42, W - 92 - sw - 36, h - 56)
+        by = st.H - 108
+        st.button("details", 40, by, 132, 56, "Hide details" if show else "Show details", self.toggle_details)
+        bw = p.width("BACK TO LIBRARY", 28, "title", 1) + 90
+        st.button("home", W - 40 - bw, by, bw, 56, "BACK TO LIBRARY", self.show_home, primary=True, default=True)
+        st.button("cancel", W - 40 - bw - 12 - 106, by, 106, 56, "Cancel", self.cancel)
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back to library")))
+
+    def draw_steps(self, p, x, y, w, j):
+        c = p.pal
+        for i, (_, label) in enumerate(self.STEPS):
+            cy = y + 23 + i * 46
+            done, on = i < j["stage"] or j["rc"] == 0, i == j["stage"] and j["rc"] != 0
+            failed = on and j["rc"] is not None
+            if done:
+                p.rect(x, cy - 12, 24, 24, c["accent"])
+                p.tick(x + 4, cy - 8, 16, looks.on_colour(c["accent"]), .16)
+            elif failed:
+                p.rect(x, cy - 12, 24, 24, None, BAD, 2)
+                p.cross(x + 3, cy - 9, 18, BAD, .14)
+            elif on:
+                p.rect(x, cy - 12, 24, 24, None, c["head"], 2)
+                if int(time.time() * 2) % 2:
+                    p.rect(x + 7, cy - 5, 10, 10, c["head"])
+            else:
+                p.rect(x, cy - 12, 24, 24, None, c["edge"])
+            p.text(x + 38, cy, label, 16, c["text"] if done or on else c["dim"], "bold" if on else "body")
+            state = "Done" if done else "Stopped" if failed and j["cancel"] else "Failed" if failed else \
+                "In progress" if on else ""
+            p.text(x + w, cy, state, 15, BAD if failed else c["dim"], anchor="r")
+
+    def toggle_details(self):
+        self.cfg["details"] = not self.cfg.get("details", True)
+        save_config(self.cfg)
+        self.stage.redraw()
+
+    def tick(self):
+        """Twice a second while something installs."""
+        if self.job is None or self.job["rc"] is not None:
+            return
+        if not self.dialogs:
+            if self.page == "progress":
+                self.stage.touch("percent", "bar", "steps", "log")
+            elif self.page is None:
+                pct = int(self.job["pct"])
+                if pct != self.job.get("shown"):
+                    self.job["shown"] = pct
+                    self.stage.redraw()
+        self.root.after(500, self.tick)
 
     def track(self, text):
         """Follow the installer's output: which step it's on and how far."""
@@ -2394,6 +2463,7 @@ class App:
                          "what's done so far is kept.", "Stop", "Keep going"):
             self.stop_proc()
 
+
     def finished(self, g, rc):
         j = self.job
         j["rc"] = rc if rc is not None else 1
@@ -2401,6 +2471,9 @@ class App:
             self.logfile.close()
             self.logfile = None
         ok = rc == 0 and g.installed()
+        j["ok"], j["took"] = ok, max(1, round((time.time() - j["started"]) / 60))
+        if not ok and j["rc"] == 0:
+            j["rc"] = 1
         if ok:
             j["stage"], j["pct"] = len(self.STEPS), 100
             opts = j["opts"]
@@ -2418,102 +2491,64 @@ class App:
         self.busy = False
         self.job_done = j
         self.job = None
-        self.finish_page(g, ok, j)
-        if ok and j["opts"].get("steam"):
-            roots = steam_roots()
-            if roots and find_shortcut(roots[0], g.launcher) is None:
-                self.root.after(400, lambda: (self.steam(g), self.page_kind == "finish" and self.finish_page(g, ok, j)))
+        self.refresh(draw=False)
+        for d in self.dialogs:          # "Stop?" has nothing to stop any more
+            if d["title"] == "Stop?":
+                d["cancel"]()
+        self.open_page("finish", "go", g)
+        if ok and j["opts"].get("steam") and self.steam_root and not g.in_steam:
+            self.root.after(400, lambda: self.steam(g))
 
-    def finish_page(self, g, ok, j):
-        cancelled = j.get("cancel")
-        mins = max(1, round((time.time() - j["started"]) / 60))
-
-        def build(p):
-            top = ttk.Frame(p, style="Page.TFrame")
-            top.pack(fill="x", pady=(10, 0))
-            c = tk.Canvas(top, width=56, height=56, bg=BG, highlightthickness=0, bd=0)
-            c.pack(side="left", padx=(0, 16))
-            if ok:
-                c.create_oval(3, 3, 53, 53, fill=OK, outline=OK)
-                c.create_line(16, 29, 25, 38, 41, 19, fill="#08140c", width=5, capstyle="round", joinstyle="round")
-                title = f"{g.short.upper()} IS READY"
-            elif cancelled:
-                c.create_oval(3, 3, 53, 53, outline=DIM, width=3)
-                c.create_line(22, 18, 22, 38, fill=DIM, width=5, capstyle="round")
-                c.create_line(34, 18, 34, 38, fill=DIM, width=5, capstyle="round")
-                title = f"{j['verb'][:-3].upper()}E STOPPED" if j["verb"] == "Updating" else "INSTALL STOPPED"
+    def draw_finish(self, st, p, g):
+        W, j = st.W, self.job_done
+        ok, stopped, up = j["ok"], j["cancel"], j["verb"] == "Updating"
+        name = g.short.upper()
+        mins = f"{j['took']} minute{'s' if j['took'] != 1 else ''}"
+        if ok:
+            title = f"{name} IS READY"
+            sub = f"{'Updated' if up else 'Installed'}{' version ' + g.ver if g.ver else ''} in {mins}"
+        elif stopped:
+            title, sub = f"{name} STOPPED", "Nothing is lost: starting again carries on from what's already done"
+        else:
+            title, sub = f"{name} DIDN'T {'UPDATE' if up else 'INSTALL'}", "Something went wrong. The details below say what"
+        self.draw_frame(st, p, g, title, sub)
+        top, h, by = 236, st.H - 236 - 128, st.H - 108
+        sw = (W - 92) * 5 / 12
+        p.section(40, top, sw, h, "Steps")
+        self.draw_steps(p, 58, top + 42, sw - 36, j)
+        x, w = 52 + sw, W - 92 - sw
+        if ok:
+            p.section(x, top, w, h, "What's next")
+            notes = ["Play starts the game's launcher. Its settings, mods and updates are all in there." if WIN else
+                     "Play starts it through Steam, with Proton. In Game Mode it's under Library > Non-Steam."]
+            if j.get("deleted_iso"):
+                notes.append("The disc image was deleted, as asked. The game's files are in the install now.")
+            if WIN and j["opts"].get("desktop"):
+                notes.append("There's a shortcut to it on the desktop.")
+            notes.append("When there's an update, the game shows Update ready in the library.")
+            y = top + 62
+            for n in notes:
+                y = p.lines(x + 18, y, p.wrap(n, 17, w - 36), 17, height=25) + 14
+        else:
+            p.section(x, top, w, h, "Details")
+            y = top + 42
+            if j.get("error"):
+                y = p.lines(x + 18, y + 10, p.wrap(j["error"], 16, w - 36, "bold")[:4], 16, None, "bold", 23) + 8
+            self.draw_log(st, x + 18, y, w - 36, top + h - y - 14)
+        if ok:
+            can = WIN or g.in_steam
+            if can or not self.steam_root:
+                t, cb, on = "PLAY", lambda: self.play(g), can
             else:
-                c.create_oval(3, 3, 53, 53, fill=BAD, outline=BAD)
-                c.create_line(19, 19, 37, 37, fill="#1a0505", width=5, capstyle="round")
-                c.create_line(37, 19, 19, 37, fill="#1a0505", width=5, capstyle="round")
-                title = f"{g.short.upper()} DIDN'T {'UPDATE' if j['verb'] == 'Updating' else 'INSTALL'}"
-            words = ttk.Frame(top, style="Page.TFrame")
-            words.pack(side="left", fill="x")
-            ttk.Label(words, text=title, style="PTitle.TLabel").pack(anchor="w")
-            if ok:
-                ver = g.version()
-                sub = (f"{'Updated' if j['verb'] == 'Updating' else 'Installed'}"
-                       f"{' v' + ver if ver else ''} in {home_short(g.folder)}, in {mins} minute{'s' if mins != 1 else ''}.")
-            elif cancelled:
-                sub = "Nothing is lost: starting again carries on from what's already done."
-            else:
-                sub = "Something went wrong. The details below say what."
-            ttk.Label(words, text=sub, style="PSub.TLabel").pack(anchor="w")
-
-            box = self.section(p, "WHAT'S NEXT" if ok else "DETAILS")
-            box.pack(fill="both", expand=not ok, pady=(16, 0))
-            if ok:
-                notes = []
-                if WIN:
-                    notes.append("Play starts the game's launcher. Its settings, mods and updates are all in there.")
-                else:
-                    notes.append("Play starts it through Steam (it runs with Proton). In Game Mode it's under "
-                                 "Library > Non-Steam.")
-                if j.get("deleted_iso"):
-                    notes.append("The disc image was deleted, as asked: the game's files are in the install now.")
-                if j["opts"].get("desktop") and WIN:
-                    notes.append("There's a shortcut to it on the desktop.")
-                notes.append("When there's an update, its card here shows UPDATE TO vX.")
-                for n in notes:
-                    ttk.Label(box, text=n, style="PText.TLabel", wraplength=880).pack(anchor="w", pady=2)
-            else:
-                lines = [l for l in self.log_lines if l.strip()][-14:]
-                err = j.get("error")
-                if err:
-                    ttk.Label(box, text=err, style="PText.TLabel", wraplength=880).pack(anchor="w", pady=(0, 8))
-                t = tk.Text(box, bg="#05060a", fg="#b8bec8", relief="flat", bd=8, height=10,
-                            font=("Consolas" if WIN else "monospace", 9), wrap="char", highlightthickness=0,
-                            takefocus=0)
-                t.insert("end", "\n".join(lines))
-                t.configure(state="disabled")
-                t.pack(fill="both", expand=True)
-                self.log_view = t
-
-            bottom = ttk.Frame(p, style="Page.TFrame")
-            bottom.pack(fill="x", pady=(14, 0)) if ok else bottom.pack(side="bottom", fill="x", pady=(12, 0),
-                                                                         before=box)
-            ttk.Button(bottom, text="DONE", style="TButton", command=self.show_home).pack(side="right")
-            if ok:
-                roots = steam_roots()
-                in_steam = roots and find_shortcut(roots[0], g.launcher) is not None
-                can_play = WIN or in_steam
-                ttk.Button(bottom, text="OPEN FOLDER", style="TButton",
-                           command=lambda: open_path(g.folder)).pack(side="right", padx=(0, 8))
-                ttk.Button(bottom, text="IN STEAM" if in_steam else "ADD TO STEAM", style="TButton",
-                           command=lambda: (self.steam(g), self.finish_page(g, ok, j)),
-                           state="disabled" if in_steam or not roots else "normal").pack(side="right", padx=(0, 8))
-                ttk.Button(bottom, text="PLAY", style="Accent.TButton", command=lambda: self.play(g),
-                           state="normal" if can_play else "disabled").pack(side="right", padx=(0, 8))
-            else:
-                ttk.Button(bottom, text="OPEN LOG FOLDER", style="TButton",
-                           command=lambda: open_path(os.path.join(CACHE_DIR, "logs"))).pack(side="right", padx=(0, 8))
-                ttk.Button(bottom, text="TRY AGAIN", style="Accent.TButton",
-                           command=lambda: self.install_page(g)).pack(side="right", padx=(0, 8))
-
-        self.back = self.show_home
-        self.show_page(g, "finish", build)
-
-    # -- log / status
+                t, cb, on = "ADD TO STEAM", lambda: self.steam(g), True
+        else:
+            t, cb, on = "TRY AGAIN", lambda: self.open_game(g), True
+        bw = p.width(t, 28, "title", 1) + 90
+        st.button("go", W - 40 - bw, by, bw, 56, t, cb, enabled=on, primary=True, default=True)
+        st.button("home", W - 40 - bw - 12 - 160, by, 160, 56, "Back to library", self.show_home)
+        target = g.folder if ok else os.path.join(CACHE_DIR, "logs")
+        st.button("open", 40, by, 170, 56, "Open folder" if ok else "Open log folder", lambda: open_path(target))
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back to library")))
 
     def update_self(self):
         if not self.self_update or self.busy or not FROZEN:
@@ -2562,10 +2597,10 @@ class App:
             return self.self_failed(f"{e}. Download it from github.com/{OWNER}/{SELF_REPO}/releases instead.")
         self.root.destroy()
 
+
     def self_failed(self, why):
         self.busy = False
         self.refresh()
-        self.set_status("The update didn't work.")
         self.error("Update failed", f"ZoneLauncher couldn't update itself: {why}")
 
     # -- Steam
@@ -2653,6 +2688,7 @@ class App:
         if aid is not None:
             open_path(f"steam://rungameid/{(aid << 32) | 0x02000000}")
 
+
     # -- log / status
 
     def write_log(self, text):
@@ -2660,6 +2696,7 @@ class App:
             self.logfile.write(text.replace("\r", "\n"))
         self.track(text)
         lines = self.log_lines
+        n = len(lines)
         for part in re.split(r"(\r\n|\r|\n)", text):
             if part in ("\n", "\r\n"):
                 lines.append("")
@@ -2667,56 +2704,58 @@ class App:
                 lines[-1] = ""
             elif part:
                 lines[-1] += part
+        if self.log_up:                 # scrolled up: stay on the same lines
+            self.log_up += len(lines) - n
         if len(lines) > 5000:
             del lines[:1000]
-        v = self.log_view
-        if v is not None and self.page_kind == "progress":
-            try:
-                v.configure(state="normal")
-                for part in re.split(r"(\r\n|\r|\n)", text):
-                    if part in ("\n", "\r\n"):
-                        v.insert("end", "\n")
-                    elif part == "\r":
-                        v.delete("end-1c linestart", "end-1c")
-                    elif part:
-                        v.insert("end", part)
-                if int(v.index("end-1c").split(".")[0]) > 5000:
-                    v.delete("1.0", "1000.0")
-                v.see("end")
-                v.configure(state="disabled")
-            except tk.TclError:
-                pass
 
     def set_status(self, text):
-        self.status.configure(text=text)
+        """A message at the bottom left, for a little while."""
+        self.status, self.status_at = text, time.time()
+        self.stage.redraw_soon()
+        self.root.after(12500, self.stage.redraw_soon)
 
     def pump(self):
         try:
-            while True:
+            for _ in range(200):
                 kind, val = self.q.get_nowait()
                 if kind == "out":
                     self.write_log(val)
-                elif kind == "status":
-                    self.set_status(val)
                 elif kind == "games":
-                    self.set_games(val)
+                    self.set_games(val[0])
+                    val[1].set()
                 elif kind == "refresh":
-                    if self.page is None:
-                        self.refresh()
+                    self.refresh()
+                elif kind == "draw":
+                    self.stage.redraw_soon()
+                elif kind == "checked":
+                    n = sum(bool(g.new) for g in self.games)
+                    self.set_status(f"Checked {len(self.games)} games: " +
+                                    (f"{n} update{'s' if n != 1 else ''} ready" if n else "all up to date") if val else
+                                    "Couldn't reach GitHub. Check the internet connection")
+                elif kind == "isos":
+                    sel, isos = val
+                    if not sel.get("browsed"):
+                        sel["isos"] = isos
+                        if isos and isos[0][2] > 0:
+                            sel["iso"] = isos[0][0]
+                        if self.page == "install" and self.inst is sel:
+                            self.stage.redraw()
                 elif kind == "done":
                     self.finished(*val)
                 elif kind == "self_update":
                     self.self_update = val
-                    self.refresh()
-                    self.update_hints()
-                    self.set_status(f"ZoneLauncher {val[0]} is out: press Update at the top.")
+                    self.stage.redraw_soon()
                 elif kind == "progress":
-                    self.set_status(f"Downloading ZoneLauncher... {int(val)}%")
+                    if int(val) != getattr(self, "_shown", -1):
+                        self._shown = int(val)
+                        self.set_status(f"Downloading ZoneLauncher... {int(val)}%")
                 elif kind == "self_ready":
                     self.self_ready()
                     return
                 elif kind == "self_failed":
-                    self.self_failed(val)
+                    # Not from in here: its box waits for an answer, and this has to keep running.
+                    self.root.after(1, self.self_failed, val)
         except queue.Empty:
             pass
         except tk.TclError:
@@ -2729,6 +2768,13 @@ class App:
                             "Quit", "Keep going"):
                 return
             self.stop_proc()
+        self.cfg["selected"] = self.sel_id
+        try:
+            save_config(self.cfg)
+        except OSError:
+            pass
+        for d in self.dialogs:
+            d["cancel"]()
         self.root.destroy()
 
 
@@ -2785,12 +2831,60 @@ def register_desktop_entry():
         pass
 
 
+def check_window():
+    """--check: draw every page at a few sizes and leave; fails if anything doesn't draw.
+    The build runs this on the finished program."""
+    import tempfile
+    import traceback
+    global CONFIG_DIR, CACHE_DIR, CONFIG_FILE, fetch
+    CONFIG_DIR = CACHE_DIR = tempfile.mkdtemp()
+    CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+
+    def fetch(url, timeout=30):
+        raise OSError("not while checking")
+
+    try:
+        root = tk.Tk(className=APP)
+        app = App(root)
+        st = app.stage
+        app.job_done = {"g": app.sel, "verb": "Installing", "stage": 3, "pct": 40.0, "started": time.time(), "ok": False,
+                        "last": "", "rc": 1, "cancel": False, "took": 1, "opts": {}}
+        for size in ((1280, 800), (1920, 1080), (960, 600), (2560, 1440)):
+            st.size = size
+            st.s = min(size[0] / 1280, size[1] / 800)
+            st.W, st.H = size[0] / st.s, size[1] / st.s
+            for page in (None, "settings", "progress", "finish"):
+                app.page, app.page_game = page, app.sel
+                st.base_photo = None
+                st.redraw()
+                root.update()
+                if st.base_photo is None or not st.canvas.find_all():
+                    raise RuntimeError(f"{page or 'library'} didn't draw at {size}")
+        app.show_home()
+        app.open_game(app.sel)
+        root.update()
+        root.destroy()
+    except Exception:
+        traceback.print_exc()
+        return 1
+    return 0
+
+
 def main():
+    if "--check" in sys.argv:
+        code = check_window()
+        sys.stdout and sys.stdout.flush()
+        os._exit(code)
     if "--version" in sys.argv:
         print(f"{APP} {VERSION}")
         return
     if WIN:
         try:                                     # its own taskbar icon, not Python's
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)      # sharp on a scaled screen
+        except Exception:
+            pass
+        try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zonehammer.ZoneLauncher")
         except Exception:
