@@ -39,7 +39,7 @@ import looks
 import ui
 
 APP = "ZoneLauncher"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -461,6 +461,11 @@ def windows_install(info, root, iso, out, stop):
         if stop():
             raise RuntimeError("Cancelled.")
         out("   $ " + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
+        # On Windows the program is looked up on ZoneLauncher's own PATH, not
+        # env's, so a tool downloaded into tools\ (Git on a PC without it) would
+        # not be found: resolve it against env's PATH first.
+        if os.name == "nt" and not os.path.isabs(cmd[0]):
+            cmd = [shutil.which(cmd[0], path=env.get("PATH")) or cmd[0]] + list(cmd[1:])
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         windows_install.proc = p
