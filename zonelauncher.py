@@ -39,7 +39,7 @@ import looks
 import ui
 
 APP = "ZoneLauncher"
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -1228,6 +1228,54 @@ def asset(name):
     return os.path.join(base, "assets", name)
 
 
+def game_running(folder):
+    """Is anything running from inside this game's folder? (Its launcher, the game, or Proton running them.)"""
+    real = os.path.normcase(os.path.realpath(folder)).rstrip("\\/")
+    if WIN:
+        import ctypes
+        from ctypes import wintypes
+        k32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
+        pids = (wintypes.DWORD * 4096)()
+        got = wintypes.DWORD()
+        if not psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(got)):
+            return False
+        buf = ctypes.create_unicode_buffer(1024)
+        me = os.getpid()
+        for pid in pids[:got.value // ctypes.sizeof(wintypes.DWORD)]:
+            if not pid or pid == me:
+                continue
+            h = k32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                continue
+            try:
+                n = wintypes.DWORD(len(buf))
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) and \
+                        os.path.normcase(buf.value).startswith(real + os.sep):
+                    return True
+            finally:
+                k32.CloseHandle(h)
+        return False
+    # Linux: the folder shows up in the command line of Steam's reaper, Proton and the game,
+    # as a Linux path or as Wine's Z:\ one.
+    # Both the path as given and as resolved: on Bazzite /home is a link to /var/home.
+    paths = {real.lower(), os.path.abspath(folder).rstrip("/").lower()}
+    needles = [n for d in paths for n in (d + "/", "z:" + d.replace("/", "\\") + "\\")]
+    me = str(os.getpid())
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit() and d != me]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").lower()
+        except OSError:
+            continue
+        if any(n in cmd for n in needles):
+            return True
+    return False
+
+
 class Game:
     def __init__(self, info, folder):
         self.info = info
@@ -1328,6 +1376,7 @@ class App:
             self.sel_id = self.games[0].id
         self.busy = False           # an install, or ZoneLauncher's own update, is running
         self.job = None             # the install running now (dict), if any
+        self.launch = None          # the game being started or played now (dict), if any
         self.q = queue.Queue()
         self.logfile = None
         self.log_lines = [""]
@@ -1593,6 +1642,12 @@ class App:
     # -- the library
 
     def status_line(self, g):
+        ls = self.launch_state(g)
+        if ls == "busy":
+            return "Starting the launcher. This takes a few seconds" if WIN else \
+                "Starting through Steam. This takes a few seconds"
+        if ls == "on":
+            return "Running now. Play comes back when it's closed"
         if self.job and self.job["g"] is g:
             return f"{self.job['verb']}, {int(self.job['pct'])}% done"
         if not g.inst:
@@ -1650,8 +1705,13 @@ class App:
             main = ("PLAY", lambda: self.play(g), WIN or g.in_steam)
         else:
             main = ("ADD TO STEAM", lambda: self.steam(g), not self.busy)
-        w = p.width(main[0], 28, "title", 1) + 90
-        st.button("main", 40, y, w, 56, *main, primary=True, default=True)
+        ls = None if mine else self.launch_state(g)
+        if ls:
+            main = ("STARTING" if ls == "busy" else "PLAYING", lambda: None, True)
+            w = p.width("STARTING...", 28, "title", 1) + 90
+        else:
+            w = p.width(main[0], 28, "title", 1) + 90
+        st.button("main", 40, y, w, 56, *main, primary=True, default=True, working=ls)
         if not mine and g.new:
             t = f"Update to {g.new}"
             st.button("update", 52 + w, y, p.width(t, 18, "medium") + 42, 56, t, lambda: self.open_game(g),
@@ -2548,8 +2608,13 @@ class App:
                 t, cb, on = "ADD TO STEAM", lambda: self.steam(g), True
         else:
             t, cb, on = "TRY AGAIN", lambda: self.open_game(g), True
-        bw = p.width(t, 28, "title", 1) + 90
-        st.button("go", W - 40 - bw, by, bw, 56, t, cb, enabled=on, primary=True, default=True)
+        ls = self.launch_state(g) if ok else None
+        if ls:
+            t, cb, on = ("STARTING" if ls == "busy" else "PLAYING"), (lambda: None), True
+            bw = p.width("STARTING...", 28, "title", 1) + 90
+        else:
+            bw = p.width(t, 28, "title", 1) + 90
+        st.button("go", W - 40 - bw, by, bw, 56, t, cb, enabled=on, primary=True, default=True, working=ls)
         st.button("home", W - 40 - bw - 12 - 160, by, 160, 56, "Back to library", self.show_home)
         target = g.folder if ok else os.path.join(CACHE_DIR, "logs")
         st.button("open", 40, by, 170, 56, "Open folder" if ok else "Open log folder", lambda: open_path(target))
@@ -2684,14 +2749,60 @@ class App:
         self.info("Added to Steam", done + ("" if WIN else "\n\nIn Game Mode: Library > Non-Steam."))
 
     def play(self, g):
-        if WIN:
-            if g.installed():
-                spawn([g.launcher], cwd=os.path.dirname(g.launcher))
+        if self.launch:         # already starting (or playing): a second press mustn't start it again
             return
-        roots = steam_roots()
-        aid = find_shortcut(roots[0], g.launcher) if roots else None
-        if aid is not None:
+        if WIN:
+            if not g.installed():
+                return
+            spawn([g.launcher], cwd=os.path.dirname(g.launcher))
+        else:
+            roots = steam_roots()
+            aid = find_shortcut(roots[0], g.launcher) if roots else None
+            if aid is None:
+                return
             open_path(f"steam://rungameid/{(aid << 32) | 0x02000000}")
+        self.launch = {"g": g, "at": time.time(), "seen": False}
+        threading.Thread(target=self.watch_launch, args=(self.launch,), daemon=True).start()
+        self.stage.redraw()
+        self.root.after(80, self.launch_tick)
+
+    def launch_state(self, g):
+        """None, "busy" (starting) or "on" (running), for this game."""
+        l = self.launch
+        if not l or l["g"] is not g:
+            return None
+        return "on" if l["seen"] else "busy"
+
+    def watch_launch(self, l):
+        """Follow a game from Play until it closes. If it never shows up, give up after a while."""
+        gone = 0
+        while self.launch is l:
+            time.sleep(1)
+            try:
+                up = game_running(l["g"].repo_dir)
+            except Exception:
+                up = False
+            if up:
+                gone = 0
+                if not l["seen"]:
+                    l["seen"] = True
+                    self.q.put(("draw", None))
+            elif l["seen"]:
+                gone += 1
+                if gone >= 3:           # closed (a launcher handing over to the game is only a moment)
+                    break
+            elif time.time() - l["at"] > 45:
+                break
+        self.q.put(("launch_end", l))
+
+    def launch_tick(self):
+        """Moves the bar on the Play button while the game starts."""
+        l = self.launch
+        if not l or l["seen"]:
+            return
+        if not self.dialogs:
+            self.stage.touch("main", "go")
+        self.root.after(80, self.launch_tick)
 
 
     # -- log / status
@@ -2746,6 +2857,10 @@ class App:
                             sel["iso"] = isos[0][0]
                         if self.page == "install" and self.inst is sel:
                             self.stage.redraw()
+                elif kind == "launch_end":
+                    if self.launch is val:
+                        self.launch = None
+                        self.stage.redraw_soon()
                 elif kind == "done":
                     self.finished(*val)
                 elif kind == "self_update":

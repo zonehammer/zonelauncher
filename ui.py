@@ -5,6 +5,7 @@ Everything is laid out in design units: the window is at least 1280 x 800 of the
 and Stage.s is how many pixels one is.
 """
 import os
+import time
 import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageTk
@@ -308,11 +309,39 @@ class Stage:
         self.widgets.append(w)
         return w
 
-    def button(self, id, x, y, w, h, text, cb, enabled=True, primary=False, accent=False, size=None, default=False):
+    def button(self, id, x, y, w, h, text, cb, enabled=True, primary=False, accent=False, size=None, default=False,
+               working=None):
+        """working: "busy" (moving bar and dots: something is starting) or "on" (still bar: it's running)."""
         size = size or (28 if primary else 16)
 
         def draw(p, wd, hot, down):
             c = p.pal
+            if working:
+                # Still focusable, so the controller stays put, but pressing it does nothing.
+                a, b = (looks.mix(c["top"], c["panel"], .55), looks.mix(c["bottom"], c["panel"], .55))
+                p.gradient(x, y, w, h, a, b)
+                p.rect(x, y, w, h, None, b)
+                bar = 4
+                p.rect(x, y + h - bar, w, bar, looks.mix(c["panel"], "#000000", .3))
+                if working == "busy":
+                    t = time.time()
+                    seg = w * .34
+                    pos = ((t * .9) % 1.0) * (w + seg) - seg          # sweeps left to right, then again
+                    x0, x1 = max(x, x + pos), min(x + w, x + pos + seg)
+                    if x1 > x0:
+                        p.rect(x0, y + h - bar, x1 - x0, bar, c["top"])
+                    dots = int(t * 3) % 4
+                    face, sp = ("title", 1) if primary else ("medium", 0)
+                    tw, dw = p.width(text, size, face, sp), p.width("...", size, face, sp)
+                    tx = x + w / 2 - (tw + dw) / 2
+                    p.text(tx, y + h / 2, text, size, c["on"], face, "l", sp)
+                    if dots:
+                        p.text(tx + tw + sp, y + h / 2, "." * dots, size, c["on"], face, "l", sp)
+                else:
+                    p.rect(x, y + h - bar, w, bar, c["top"])
+                    p.text(x + w / 2, y + h / 2, text, size, c["on"], "title" if primary else "medium", "c",
+                           1 if primary else 0)
+                return
             if not enabled:
                 p.rect(x, y, w, h, c["panel"], c["edge"])
                 p.text(x + w / 2, y + h / 2, text, size, looks.mix(c["dim"], c["panel"], .42),
