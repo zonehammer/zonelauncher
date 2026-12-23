@@ -1,4 +1,4 @@
-<p align="center"><img src="art/showcase/library-wet.jpg" alt="ZoneLauncher showing WET Recompiled, with all the games in a row at the bottom" width="100%"></p>
+<p align="center"><img src="art/showcase/library-wet.jpg" alt="ZoneLauncher showing WET Recompiled, over the whole window, with every game's cover along the bottom" width="100%"></p>
 
 <h1 align="center">ZoneLauncher</h1>
 
@@ -17,9 +17,10 @@
 
 - **Every game in its own colours.** The whole window takes on the look of the
   game you're on, from that game's own launcher.
-- **New recomps add themselves.** Nothing to update: they appear in the row.
+- **New recomps add themselves.** Nothing to update: they appear first in the row.
 - **Made for a controller** as well as a mouse, from Game Mode to a desktop.
 - **Steam in one press**, with box art, logo and icon.
+- **Update all**: every game with an update, one after the other, in one press.
 - **Keeps itself up to date**, and shows you when a game has an update.
 
 ## Showcase
@@ -41,10 +42,22 @@
   </tr>
 </table>
 
+### The library, and managing a game
+
+<table>
+  <tr>
+    <td width="50%"><img src="art/showcase/library.jpg" alt="The library: every game's cover at once, with filters and sorting" width="100%"></td>
+    <td width="50%"><img src="art/showcase/manage.jpg" alt="Manage: a game's version, install folder and Steam" width="100%"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="art/showcase/library-gundam.jpg" alt="Dynasty Warriors: Gundam 3 Recompiled, in navy and red" width="100%"></td>
+  </tr>
+</table>
+
 ### Installing one
 
 It finds your disc image, lets you pick the drive, then shows each step as it
-builds. You can go back to the library while it runs.
+builds. You can go back to your games while it runs.
 
 <table>
   <tr>
@@ -74,7 +87,7 @@ from **your own disc image** on your machine, the same as doing it by hand:
 ## Games
 
 The list isn't fixed. Every public `zonehammer/*-recomp` repo (archived ones too) with a
-`tools/setup_linux.py` shows up by itself, oldest first, so a new recomp
+`tools/setup_linux.py` shows up by itself, newest first, so a new recomp
 appears as soon as it's pushed (ZoneLauncher looks when it starts, every two
 hours, and with **Settings > Check now**). Today that's:
 
@@ -85,6 +98,10 @@ hours, and with **Settings > Check now**). Today that's:
 - [Fracture Recompiled](https://github.com/zonehammer/Fracture-recomp)
 - [Splatterhouse Recompiled](https://github.com/zonehammer/Splatterhouse-recomp)
 - [NeverDead Recompiled](https://github.com/zonehammer/neverdead-recomp)
+- [Stranglehold Recompiled](https://github.com/zonehammer/Stranglehold-recomp)
+- [Lost Planet 2 Recompiled](https://github.com/zonehammer/LostPlanet2-Recomp)
+- [Eat Lead: The Return of Matt Hazard Recompiled](https://github.com/zonehammer/eatlead-recomp)
+- [Dynasty Warriors: Gundam 3 Recompiled](https://github.com/zonehammer/DWGundam3-Recomp)
 
 ## Install
 
@@ -112,8 +129,16 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 ## Using it
 
-The window shows one game at a time, in the colours of its own launcher, with
-all the games in a row at the bottom.
+There are two pages, and it opens on the one you used last:
+
+- **Showcase**: one game over the whole window, in the colours of its own
+  launcher, with every game's cover along the bottom. It shows how long you've
+  played it (counted from 2.1.0 on).
+- **Library**: every game's cover at once. Filter it by installed, updates or not
+  installed, and sort it by newest, last played or A to Z. Choosing a game opens
+  it in the showcase.
+
+What you can do with a game:
 
 - **Install**: opens the game's install page:
   1. **Your disc image**: the `.iso` files it found in your home folder,
@@ -124,14 +149,19 @@ all the games in a row at the bottom.
      disc image.
 
   Then a progress page shows each step, how far it is and the log. **Back to
-  library** leaves it running. The first build takes 10 to 30 minutes and needs
+  games** leaves it running. The first build takes 10 to 30 minutes and needs
   about 14 GB free.
 - **Update to X**: shows when there's a newer release. No disc needed after the
   first time; your saves and settings stay. **What's new** shows the release
-  notes, **Rebuild** builds the same version again.
-- **Install folder > Change** points ZoneLauncher at a game that's already
+  notes.
+- **Update all**: updates every game that has an update, one after the other. If
+  one doesn't work it goes on with the next and says which; stopping one stops the
+  rest.
+- **Manage**: the game's version, install folder and Steam. **Rebuild** builds the
+  same version again.
+- **Manage > Install folder > Change** points ZoneLauncher at a game that's already
   installed somewhere else.
-- **Add to Steam**: adds the game as a non-Steam game (with Proton
+- **Manage > Add to Steam**: adds the game as a non-Steam game (with Proton
   Experimental set, on Linux), **with its own artwork**. Steam is closed for a
   moment while it's added (otherwise it overwrites the change) and started
   again. Steam's files are backed up first (`*.zonelauncher.bak`). Do this in
@@ -150,14 +180,15 @@ all the games in a row at the bottom.
 | D-pad / left stick | move between buttons and games |
 | A | choose |
 | B | back / cancel |
-| LB / RB | previous / next game |
-| X | update the game (when there's an update) |
+| LB / RB | previous / next game (in the library: the filter) |
+| X | manage the game (in the library: play it) |
+| Y | showcase / library |
 | Right stick | scroll |
 | Start | update ZoneLauncher (when there's an update) |
 
 Any controller SDL knows works: Xbox, PlayStation, Switch Pro, Steam Deck, ROG
 Ally and others. The keyboard works the same way (arrows, Enter, Esc,
-Page Up/Down, X). F11 is full screen.
+Page Up/Down, M for Manage, L for the library). F11 is full screen.
 
 Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 `%LOCALAPPDATA%\ZoneLauncher\cache\logs` (Windows).
@@ -195,6 +226,8 @@ Its look comes from the repo too, with nothing to change in ZoneLauncher:
   **no writing on it** and the character right of the middle, 1920x800 or so. If
   not, `docs/banner.jpg` without its bottom part. A banner with its title on the
   left looks better with a `hero.jpg`.
+- **Cover**: `docs/cover.jpg` (or `.png`) if there is one: tall, 600x900 or so, best
+  with no writing on it. If not, it's cut from the picture by itself.
 
 ## Building
 
