@@ -39,7 +39,7 @@ import looks
 import ui
 
 APP = "ZoneLauncher"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -1214,6 +1214,108 @@ def launcher_art():
                           ready={k: asset(f"steam_{k}.png") for k in GRID})
 
 
+# ---------------------------------------------------------------- Linux: playing without adding the game to Steam
+
+def steam_libraries(root):
+    """Every folder Steam installs to, the main one first."""
+    libs = [root]
+    for f in ("steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"):
+        try:
+            with open(os.path.join(root, f), encoding="utf-8", errors="replace") as h:
+                libs += re.findall(r'"path"\s+"([^"]+)"', h.read())
+        except OSError:
+            pass
+    out = []
+    for lib in libs:
+        if os.path.isdir(os.path.join(lib, "steamapps")) and os.path.realpath(lib) not in map(os.path.realpath, out):
+            out.append(lib)
+    return out
+
+
+def proton_rank(folder):
+    """Experimental first (what Add to Steam sets too), then the newest numbered one, then the rest."""
+    name = os.path.basename(folder)
+    num = tuple(int(x) for x in re.findall(r"\d+", name))
+    if name == "Proton - Experimental":
+        return 3, num
+    return (2 if re.fullmatch(r"Proton \d+\.\d+.*", name) else 1 if name.startswith("GE-Proton") else 0), num
+
+
+def find_protons(roots):
+    """Folders of the Protons on this computer, best first."""
+    places = [os.path.join(lib, "steamapps", "common") for r in roots for lib in steam_libraries(r)]
+    places += [os.path.join(r, "compatibilitytools.d") for r in roots]
+    places += [os.path.expanduser("~/.local/share/Steam/compatibilitytools.d"), "/usr/share/steam/compatibilitytools.d"]
+    found = []
+    for place in places:
+        try:
+            names = os.listdir(place)
+        except OSError:
+            continue
+        for n in names:
+            d = os.path.join(place, n)
+            if os.path.isfile(os.path.join(d, "proton")) and d not in found:
+                found.append(d)
+    return sorted(found, key=proton_rank, reverse=True)
+
+
+def proton_runtime(proton, roots):
+    """(the Steam Linux Runtime this Proton asks for, or None; whether it asks for one)."""
+    try:
+        with open(os.path.join(proton, "toolmanifest.vdf"), encoding="utf-8", errors="replace") as f:
+            need = re.search(r'"require_tool_appid"\s+"(\d+)"', f.read())
+    except OSError:
+        need = None
+    if not need:
+        return None, False
+    for lib in (lib for r in roots for lib in steam_libraries(r)):
+        try:
+            with open(os.path.join(lib, "steamapps", f"appmanifest_{need.group(1)}.acf"), encoding="utf-8",
+                      errors="replace") as f:
+                name = re.search(r'"installdir"\s+"([^"]+)"', f.read())
+        except OSError:
+            continue
+        d = os.path.join(lib, "steamapps", "common", name.group(1)) if name else ""
+        if os.path.isfile(os.path.join(d, "_v2-entry-point")):
+            return d, True
+    return None, True
+
+
+def proton_command(g):
+    """(command, environment) that starts a game's launcher with Proton, as Steam itself would.
+    None if there's no Proton here."""
+    roots = steam_roots()
+    env = child_env()
+    data = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                        "zonelauncher", "proton", g.id)
+    best = [(d, *proton_runtime(d, roots)) for d in find_protons(roots)]
+    # One that has all it needs, before a better one that's missing its runtime.
+    best.sort(key=lambda b: bool(b[2] and not b[1]))
+    if best:
+        proton, runtime, _ = best[0]
+        os.makedirs(data, exist_ok=True)
+        libs = [lib for r in roots for lib in steam_libraries(r)]
+        env.update(STEAM_COMPAT_DATA_PATH=data,
+                   STEAM_COMPAT_CLIENT_INSTALL_PATH=roots[0] if roots else data,
+                   STEAM_COMPAT_INSTALL_PATH=g.repo_dir,
+                   STEAM_COMPAT_LIBRARY_PATHS=":".join(libs + [g.folder]),
+                   STEAM_COMPAT_TOOL_PATHS=":".join(d for d in (proton, runtime) if d))
+        # In Game Mode these are ZoneLauncher's own, and have to stay: they put the game's window on the screen.
+        env.setdefault("SteamAppId", "0")
+        env.setdefault("SteamGameId", env["SteamAppId"])
+        cmd = [os.path.join(proton, "proton"), "waitforexitandrun", g.launcher]
+        if runtime:
+            cmd = [os.path.join(runtime, "_v2-entry-point"), "--verb=waitforexitandrun", "--"] + cmd
+        return cmd, env
+    umu = shutil.which("umu-run", path=env.get("PATH"))
+    if umu:                             # gets a Proton of its own the first time
+        os.makedirs(data, exist_ok=True)
+        env.update(WINEPREFIX=os.path.join(data, "pfx"), GAMEID="umu-default")
+        env.setdefault("STEAM_COMPAT_LIBRARY_PATHS", g.folder)
+        return [umu, g.launcher], env
+    return None
+
+
 def in_game_mode():
     if WIN:
         return False
@@ -1233,8 +1335,9 @@ def asset(name):
     return os.path.join(base, "assets", name)
 
 
-def game_running(folder):
-    """Is anything running from inside this game's folder? (Its launcher, the game, or Proton running them.)"""
+def game_running(folder, windows=False):
+    """Is anything running from inside this game's folder? (Its launcher, the game, or Proton running them.)
+    windows=True, on Linux: only the launcher or game itself, not Proton getting ready to start it."""
     real = os.path.normcase(os.path.realpath(folder)).rstrip("\\/")
     if WIN:
         import ctypes
@@ -1264,7 +1367,7 @@ def game_running(folder):
     # as a Linux path or as Wine's Z:\ one.
     # Both the path as given and as resolved: on Bazzite /home is a link to /var/home.
     paths = {real.lower(), os.path.abspath(folder).rstrip("/").lower()}
-    needles = [n for d in paths for n in (d + "/", "z:" + d.replace("/", "\\") + "\\")]
+    needles = [n for d in paths for n in ([] if windows else [d + "/"]) + ["z:" + d.replace("/", "\\") + "\\"]]
     me = str(os.getpid())
     try:
         pids = [d for d in os.listdir("/proc") if d.isdigit() and d != me]
@@ -1734,7 +1837,8 @@ class App:
         ls = self.launch_state(g)
         if ls == "busy":
             return "Starting the launcher. This takes a few seconds" if WIN else \
-                "Starting through Steam. This takes a few seconds"
+                "Starting through Steam. This takes a few seconds" if not self.launch.get("proc") else \
+                "Starting it with Proton. The first time takes longer"
         if ls == "on":
             return "Running now. Play comes back when it's closed"
         if self.job and self.job["g"] is g:
@@ -1744,8 +1848,6 @@ class App:
         v = f"Version {g.ver} installed" if g.ver else "Installed"
         if g.new:
             return f"{v}, {g.new} is out"
-        if not WIN and not g.in_steam:
-            return v + ". Add it to Steam to play it"
         t = self.played(g)
         return v + (", up to date" if g.latest else "") + (f". Played for {t}" if t else "")
 
@@ -1789,7 +1891,7 @@ class App:
         self.stage.redraw()
 
     def can_play(self, g):
-        return g.inst and (WIN or g.in_steam) and not self.launch and not (self.job and self.job["g"] is g)
+        return g.inst and not self.launch and not (self.job and self.job["g"] is g)
 
     def badge(self, p, x, y, text, fill, ink):
         w = p.width(text, 14, "bold") + 24
@@ -1842,10 +1944,8 @@ class App:
             main = ("SHOW PROGRESS", self.show_progress, True)
         elif not g.inst:
             main = ("INSTALL", lambda: self.open_game(g), not self.busy)
-        elif WIN or g.in_steam or not self.steam_root:
-            main = ("PLAY", lambda: self.play(g), WIN or g.in_steam)
         else:
-            main = ("ADD TO STEAM", lambda: self.steam(g), not self.busy)
+            main = ("PLAY", lambda: self.play(g), True)
         ls = None if mine else self.launch_state(g)
         if ls:
             main = ("STARTING" if ls == "busy" else "PLAYING", lambda: None, True)
@@ -2103,7 +2203,7 @@ class App:
         elif g.in_steam:
             sl, ss, sb = "In your library", "With its own artwork", "Refresh artwork"
         else:
-            sl, ss, sb = "Not in your library", "Added with its own artwork" if g.inst else "Install the game first", \
+            sl, ss, sb = "Not in your library", "Only if you want it there. Play works without" if g.inst else "Install the game first", \
                 "Add to Steam"
         parts = [("Version", f"{g.ver} to {g.new}" if g.new else (g.ver or latest or "Unknown"),
                   "Update ready" if g.new else "The latest release" if latest else "Can't check right now", vb, False),
@@ -2969,7 +3069,10 @@ class App:
         if ok:
             p.section(x, top, w, h, "What's next")
             notes = ["Play starts the game's launcher. Its settings, mods and updates are all in there." if WIN else
-                     "Play starts it through Steam, with Proton. In Game Mode it's under Library > Non-Steam."]
+                     "Play starts the game's launcher. It doesn't have to be in Steam for that."]
+            if self.steam_root:
+                notes.append(("It's in your Steam library too" + ("" if WIN else ", under Non-Steam") + ".") if g.in_steam else
+                             "If you'd like it in your Steam library as well, press Add to Steam.")
             if j.get("deleted_iso"):
                 notes.append("The disc image was deleted, as asked. The game's files are in the install now.")
             if WIN and j["opts"].get("desktop"):
@@ -2985,11 +3088,7 @@ class App:
                 y = p.lines(x + 18, y + 10, p.wrap(j["error"], 16, w - 36, "bold")[:4], 16, None, "bold", 23) + 8
             self.draw_log(st, x + 18, y, w - 36, top + h - y - 14)
         if ok:
-            can = WIN or g.in_steam
-            if can or not self.steam_root:
-                t, cb, on = "PLAY", lambda: self.play(g), can
-            else:
-                t, cb, on = "ADD TO STEAM", lambda: self.steam(g), True
+            t, cb, on = "PLAY", lambda: self.play(g), True
         else:
             t, cb, on = "TRY AGAIN", lambda: self.open_game(g), True
         ls = self.launch_state(g) if ok else None
@@ -3002,6 +3101,8 @@ class App:
         st.button("home", W - 40 - bw - 12 - 160, by, 160, 56, "Back to games", self.show_home)
         target = g.folder if ok else os.path.join(CACHE_DIR, "logs")
         st.button("open", 40, by, 170, 56, "Open folder" if ok else "Open log folder", lambda: open_path(target))
+        if ok and self.steam_root and not g.in_steam:
+            st.button("steam", 222, by, 170, 56, "Add to Steam", lambda: self.steam(g), enabled=not self.busy)
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back to games")))
 
     def update_self(self):
@@ -3135,21 +3236,48 @@ class App:
     def play(self, g):
         if self.launch:         # already starting (or playing): a second press mustn't start it again
             return
+        if not g.installed():
+            return
+        proc = None
         if WIN:
-            if not g.installed():
-                return
             spawn([g.launcher], cwd=os.path.dirname(g.launcher))
         else:
             roots = steam_roots()
             aid = find_shortcut(roots[0], g.launcher) if roots else None
-            if aid is None:
-                return
-            open_path(f"steam://rungameid/{(aid << 32) | 0x02000000}")
-        self.launch = {"g": g, "at": time.time(), "seen": False}
+            if aid is not None:         # it's in Steam: from there, with its overlay and controller settings
+                open_path(f"steam://rungameid/{(aid << 32) | 0x02000000}")
+            else:
+                try:
+                    how = proton_command(g)
+                    if not how:
+                        return self.no_proton()
+                    log = self.play_log(g)
+                    os.makedirs(os.path.dirname(log), exist_ok=True)
+                    with open(log, "wb") as f:
+                        f.write((" ".join(how[0]) + "\n").encode())
+                        f.flush()
+                        proc = spawn(how[0], env=how[1], cwd=os.path.dirname(g.launcher), stdout=f,
+                                     stderr=subprocess.STDOUT)
+                except OSError as e:
+                    return self.error("Couldn't start it", str(e))
+        self.launch = {"g": g, "at": time.time(), "seen": False, "proc": proc}
         self.cfg.setdefault("last", {})[g.id] = round(time.time())
         threading.Thread(target=self.watch_launch, args=(self.launch,), daemon=True).start()
         self.stage.redraw()
         self.root.after(80, self.launch_tick)
+
+    def play_log(self, g):
+        return os.path.join(CACHE_DIR, "logs", f"play-{g.id}.log")
+
+    def no_proton(self):
+        """Nothing here can run a Windows program yet."""
+        if not self.steam_root:
+            return self.error("Proton is needed", "The games run with Proton, which comes with Steam. Install Steam and "
+                                                  "sign in once, then press Play again.")
+        if self.ask("Get Proton?", "The games run with Proton, and it isn't on this computer yet. Steam can install it: "
+                                   "it's free and only needed once.\n\nWhen Steam says it's done, press Play again.",
+                    "Install Proton", "Not now"):
+            open_path("steam://install/1493710")        # Proton Experimental
 
     def launch_state(self, g):
         """None, "busy" (starting) or "on" (running), for this game."""
@@ -3163,10 +3291,17 @@ class App:
         gone = 0
         while self.launch is l:
             time.sleep(1)
+            proc = l["proc"]
             try:
                 up = game_running(l["g"].repo_dir)
+                if up and proc and not l["seen"] and time.time() - l["at"] < 90:
+                    up = game_running(l["g"].repo_dir, windows=True)    # not while Proton is only getting ready
             except Exception:
                 up = False
+            if proc and proc.poll() is not None and not up and not l["seen"]:
+                if proc.returncode:
+                    self.q.put(("play_failed", l))
+                break
             if up:
                 gone = 0
                 if not l["seen"]:
@@ -3176,9 +3311,19 @@ class App:
                 gone += 1
                 if gone >= 3:           # closed (a launcher handing over to the game is only a moment)
                     break
-            elif time.time() - l["at"] > 45:
+            elif time.time() - l["at"] > 45 and not proc:
                 break
         self.q.put(("launch_end", l))
+
+    def play_failed(self, g):
+        try:
+            with open(self.play_log(g), encoding="utf-8", errors="replace") as f:
+                last = [x.strip() for x in f.read().splitlines()[1:] if x.strip()][-1:]
+        except OSError:
+            last = []
+        if self.dialog("It didn't start", f"Proton stopped before {g.short} opened." +
+                       (f"\n\n{last[0][:200]}" if last else ""), (("Open log folder", True), ("Close", False)), bad=True):
+            open_path(os.path.join(CACHE_DIR, "logs"))
 
     def launch_tick(self):
         """Moves the bar on the Play button while the game starts."""
@@ -3247,6 +3392,8 @@ class App:
                     if self.launch is val:
                         self.launch = None
                         self.stage.redraw_soon()
+                elif kind == "play_failed":
+                    self.root.after(1, self.play_failed, val["g"])      # its box waits for an answer: not from in here
                 elif kind == "done":
                     self.finished(*val)
                 elif kind == "self_update":

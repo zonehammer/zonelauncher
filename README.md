@@ -161,13 +161,16 @@ What you can do with a game:
   same version again.
 - **Manage > Install folder > Change** points ZoneLauncher at a game that's already
   installed somewhere else.
-- **Manage > Add to Steam**: adds the game as a non-Steam game (with Proton
+- **Manage > Add to Steam**, if you want it there: adds the game as a non-Steam game (with Proton
   Experimental set, on Linux), **with its own artwork**. Steam is closed for a
   moment while it's added (otherwise it overwrites the change) and started
   again. Steam's files are backed up first (`*.zonelauncher.bak`). Do this in
   Desktop Mode.
-- **Play**: on Linux it starts through Steam (in Game Mode it's under Library >
-  Non-Steam); on Windows it starts the game's launcher.
+- **Play**: starts the game's launcher. The game doesn't have to be in Steam. On Linux
+  it runs with the Proton that Steam has installed (Proton Experimental if it's
+  there); with none, Play offers to have Steam install it. A game that you've added
+  to Steam starts through Steam. If one doesn't start, the log is
+  `logs/play-<game>.log`, beside the install logs.
 - **Settings**: colours (match the game, or always Lightning, Rage, Steel or
   Inferno), check for updates, add ZoneLauncher itself to Steam, install logs.
 - **Update ZoneLauncher**: when there's a newer ZoneLauncher, a button at the
