@@ -1,4 +1,4 @@
-<p align="center"><img src="art/showcase/library-wet.jpg" alt="ZoneLauncher showing WET Recompiled, over the whole window, with every game's cover along the bottom" width="100%"></p>
+<p align="center"><img src="art/styles/vivid-neverdead.jpg" alt="ZoneLauncher: a shelf of PC DVD cases, with NeverDead picked and popped up, and its details beside it" width="100%"></p>
 
 <h1 align="center">ZoneLauncher</h1>
 
@@ -15,9 +15,11 @@
   <a href="https://github.com/zonehammer/zonelauncher/releases/latest">What's new</a>
 </p>
 
-- **Every game in its own colours.** The whole window takes on the look of the
-  game you're on, from that game's own launcher.
-- **New recomps add themselves.** Nothing to update: they appear first in the row.
+- **A shelf of your games**, each one a PC DVD case. The one you pick pops up, with when
+  it came out, on what, and who made it beside it.
+- **Three styles**: Vivid, Bold and Sharp, in the picked game's own colours.
+- **New recomps add themselves**, and the shelf grows to fit them.
+- **New artwork is found by itself** in the games' repositories, and framed to fit the case.
 - **Made for a controller** as well as a mouse, from Game Mode to a desktop.
 - **Steam in one press**, with box art, logo and icon.
 - **Update all**: every game with an update, one after the other, in one press.
@@ -25,52 +27,38 @@
 
 ## Showcase
 
-### Your games
+### Vivid
+
+<img src="art/styles/vivid-wet.jpg" alt="The Vivid style, with WET in pink" width="100%">
+
+### Bold
 
 <table>
   <tr>
-    <td width="50%"><img src="art/showcase/library-darksector.jpg" alt="Dark Sector Recompiled, in gunmetal and blue" width="100%"></td>
-    <td width="50%"><img src="art/showcase/library-neverdead.jpg" alt="NeverDead Recompiled, in yellow and purple" width="100%"></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="art/showcase/library-fracture.jpg" alt="Fracture Recompiled, in orange" width="100%"></td>
-    <td width="50%"><img src="art/showcase/library-splatterhouse.jpg" alt="Splatterhouse Recompiled, in black and blood red" width="100%"></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="art/showcase/library-conan.jpg" alt="Conan Recompiled, in bronze" width="100%"></td>
-    <td width="50%"><img src="art/showcase/library-fightnight.jpg" alt="Fight Night Champion Recompiled, in gold and red" width="100%"></td>
+    <td width="50%"><img src="art/styles/bold-gundam.jpg" alt="The Bold style, with Gundam 3 in blue and yellow" width="100%"></td>
+    <td width="50%"><img src="art/styles/bold-lostplanet2.jpg" alt="The Bold style, with Lost Planet 2 in blue and orange" width="100%"></td>
   </tr>
 </table>
 
-### The library, and managing a game
+### Sharp
 
 <table>
   <tr>
-    <td width="50%"><img src="art/showcase/library.jpg" alt="The library: every game's cover at once, with filters and sorting" width="100%"></td>
-    <td width="50%"><img src="art/showcase/manage.jpg" alt="Manage: a game's version, install folder and Steam" width="100%"></td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="art/showcase/library-gundam.jpg" alt="Dynasty Warriors: Gundam 3 Recompiled, in navy and red" width="100%"></td>
+    <td width="50%"><img src="art/styles/sharp-darksector.jpg" alt="The Sharp style, with Dark Sector" width="100%"></td>
+    <td width="50%"><img src="art/styles/sharp-splatterhouse.jpg" alt="The Sharp style, with Splatterhouse" width="100%"></td>
   </tr>
 </table>
 
-### Installing one
-
-It finds your disc image, lets you pick the drive, then shows each step as it
-builds. You can go back to your games while it runs.
+### Managing a game, its picture, and Settings
 
 <table>
   <tr>
-    <td width="50%"><img src="art/showcase/install.jpg" alt="The install page: disc image, drive and options" width="100%"></td>
-    <td width="50%"><img src="art/showcase/progress.jpg" alt="The progress page: steps, percentage and log" width="100%"></td>
+    <td width="50%"><img src="art/styles/manage.jpg" alt="Manage: version, install folder, Steam and the picture on the case" width="100%"></td>
+    <td width="50%"><img src="art/styles/adjust.jpg" alt="Moving the picture on a case" width="100%"></td>
   </tr>
 </table>
 
-### Settings
-
-Match the game, or keep one look: Lightning, Rage, Steel or Inferno.
-
-<p align="center"><img src="art/showcase/settings.jpg" alt="Settings: colours, updates, Steam and logs" width="75%"></p>
+<p align="center"><img src="art/styles/settings.jpg" alt="Settings: the three styles, colours, updates, artwork, Steam and logs" width="75%"></p>
 
 ## How it works
 
@@ -129,14 +117,10 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 ## Using it
 
-There are two pages, and it opens on the one you used last:
-
-- **Showcase**: one game over the whole window, in the colours of its own
-  launcher, with every game's cover along the bottom. It shows how long you've
-  played it (counted from 2.1.0 on).
-- **Library**: every game's cover at once. Filter it by installed, updates or not
-  installed, and sort it by newest, last played or A to Z. Choosing a game opens
-  it in the showcase.
+It opens on the shelf. Pick a case and it pops up, with the game's details and buttons in the
+panel beside it. The shelf shows 15 big cases, then smaller ones from the 16th game on (more in a
+wide window), and scrolls when even those don't fit. Along the top: show all, installed, updates
+or not installed; sort by newest, last played or A to Z; and **Update all**.
 
 What you can do with a game:
 
@@ -171,8 +155,12 @@ What you can do with a game:
   there); with none, Play offers to have Steam install it. A game that you've added
   to Steam starts through Steam. If one doesn't start, the log is
   `logs/play-<game>.log`, beside the install logs.
-- **Settings**: colours (match the game, or always Lightning, Rage, Steel or
-  Inferno), check for updates, add ZoneLauncher itself to Steam, install logs.
+- **Manage > Adjust picture**: move or zoom the picture on the case with the buttons, the mouse or the
+  right stick, or use another picture from the game's repository. It's never stretched. **Let
+  ZoneLauncher choose** goes back.
+- **Settings**: the style (Vivid, Bold or Sharp), the colours (match the game, or always Lightning,
+  Rage, Steel or Inferno), check for updates, scan for new artwork, add ZoneLauncher itself to Steam,
+  install logs.
 - **Update ZoneLauncher**: when there's a newer ZoneLauncher, a button at the
   top downloads it, swaps it in and restarts.
 
@@ -180,18 +168,18 @@ What you can do with a game:
 
 | | |
 |---|---|
-| D-pad / left stick | move between buttons and games |
-| A | choose |
+| D-pad / left stick | move between cases and buttons |
+| A | on a case: play, install or show progress. On a button: press it |
 | B | back / cancel |
-| LB / RB | previous / next game (in the library: the filter) |
-| X | manage the game (in the library: play it) |
-| Y | showcase / library |
-| Right stick | scroll |
-| Start | update ZoneLauncher (when there's an update) |
+| LB / RB | previous / next game |
+| X | manage the game |
+| Y | next filter |
+| Right stick | scroll, or zoom a picture |
+| Start | settings |
 
 Any controller SDL knows works: Xbox, PlayStation, Switch Pro, Steam Deck, ROG
 Ally and others. The keyboard works the same way (arrows, Enter, Esc,
-Page Up/Down, M for Manage, L for the library). F11 is full screen.
+Page Up/Down, M for Manage, F for the filter, S for Settings). F11 is full screen.
 
 Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 `%LOCALAPPDATA%\ZoneLauncher\cache\logs` (Windows).
@@ -220,17 +208,25 @@ To have ZoneLauncher pick it up, the repo needs to:
    (`Set up and build <Name> on Linux`), the install folder from the `--dir`
    default, and the launcher from the `"runtime", "<Name>Launcher.exe"` path.
 
-Its look comes from the repo too, with nothing to change in ZoneLauncher:
+Everything else is optional, and comes from the repo too, with nothing to change in ZoneLauncher:
 
-- **Colours**: from `launcher/theme.h` (the `kBg`, `kPanel`, `kText`... lines and
-  the Play button's gradient). While that's still a copy of another game's, the
-  colours come from the banner.
-- **Picture**: `docs/hero.jpg` (or `.png`) if there is one: a wide picture with
-  **no writing on it** and the character right of the middle, 1920x800 or so. If
-  not, `docs/banner.jpg` without its bottom part. A banner with its title on the
-  left looks better with a `hero.jpg`.
-- **Cover**: `docs/cover.jpg` (or `.png`) if there is one: tall, 600x900 or so, best
-  with no writing on it. If not, it's cut from the picture by itself.
+- **Artwork**: any picture in `docs/`, `docs/art/`, `art/`, `art/steam/` or `launcher/` with cover, hero, banner,
+  poster, box, key art or capsule in its name. For the case it takes `docs/cover.*` first, then `docs/hero.*`,
+  the launcher's banner, and `docs/banner.*`. ZoneLauncher looks again after every push to the repo, and
+  **Scan now** looks straight away. The best one has no writing on it and the character clear to see.
+- **Facts and colours**: `docs/game.json`. Leave out what you don't have:
+
+  ```json
+  {"released": "25 March 2008", "platforms": ["PlayStation 3", "Xbox 360"],
+   "developer": "...", "publisher": "...", "type": "Hack and slash",
+   "colours": ["#cc0d1d", "#560616", "#ffd23f"]}
+  ```
+
+  The colours are the main one, a deep one and a bright one. Without them they're made from the
+  game's own launcher (`launcher/theme.h`), or from the artwork while that's still a copy of
+  another game's.
+
+The first 15 games' facts and colours are in `gameinfo.py`, and the framing of their artwork in `artwork.py`.
 
 ## Building
 

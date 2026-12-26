@@ -15,7 +15,8 @@ runs that game's own installer, so nothing in the game repos has to change:
 "Add to Steam" adds the game with its own artwork (and Proton forced on Linux).
 ZoneLauncher updates itself from its own GitHub releases, and works with a
 controller (D-pad/stick to move, A to choose, B to go back, LB/RB to switch game).
-looks.py has each game's colours and artwork, ui.py the drawing.
+shelf.py has the shelf and its cases, styles.py the three styles, gameinfo.py the facts and colours of
+each game, artwork.py the pictures from the repos, looks.py colours for a new recomp, ui.py the drawing.
 """
 import json
 import os
@@ -35,11 +36,15 @@ import zlib
 import tkinter as tk
 from tkinter import filedialog
 
+import artwork
+import gameinfo
 import looks
+import shelf
+import styles
 import ui
 
 APP = "ZoneLauncher"
-VERSION = "2.1.1"
+VERSION = "3.0.0"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -177,6 +182,7 @@ def discover_games():
         if info:
             info["branch"] = branch
             info["created"] = (r.get("created_at") or "")[:10]
+            info["pushed"] = r.get("pushed_at") or ""       # new artwork is looked for after a push
             found.append(info)
     return found
 
@@ -1326,7 +1332,6 @@ def in_game_mode():
 
 # ---------------------------------------------------------------- the window
 
-BAD = "#ff6b6f"
 PAGES = f"https://github.com/{OWNER}"
 
 
@@ -1491,21 +1496,23 @@ class App:
         self.log_up = 0             # how many lines the log is scrolled up
         self.dialogs = []           # open dialogs, topmost last
         self.self_update = None     # (tag, download url) when a newer ZoneLauncher is out
-        self.page = None            # None (the showcase), "library", "manage", "install", "progress", "finish" or "settings"
+        self.page = None            # None (the shelf), "manage", "adjust", "install", "progress", "finish" or "settings"
         self.page_game = None
         self.page_up = 0            # how far a page's list is scrolled
         self.status = ""
         self.status_at = 0.0
-        self.strip = 0              # first game showing in the row
-        self.view = "library" if self.cfg.get("view") == "library" else None    # which of the two opens
-        self.page = self.view
-        self.filter = "all"         # the library's: "all", "in", "new" (updates) or "out"
-        self.grid_up = 0            # rows the library is scrolled down
-        self.grid_at = None         # the game it last scrolled to
+        self.filter = "all"         # "all", "in" (installed), "new" (updates) or "out" (not installed)
+        self.up = 0                 # shelves it's scrolled down
+        self.L = None               # where everything on the shelf is
+        self.pop_at = 0.0           # when the picked case started to pop up
         self.line = []              # games still to update, after the one that's on
         self.line_n = 0             # how many there were
-        self.covers = {}            # game id -> its docs/cover, if it has one
-        self.palettes, self.art, self.shots = {}, {}, {}
+        self.fronts = {}            # game id -> (the picture on its case, stamp)
+        self.facts = {}             # game id -> what gameinfo.py or its repo says about it
+        self.paints, self.shots = {}, {}
+        self.adj = None             # the picture being adjusted
+        self.missed = []
+        self.scanning, self.scan_n = False, 0
         self.checking = False
         self.pad = Pad()
         self.steam_root = None
@@ -1522,17 +1529,18 @@ class App:
         except tk.TclError:
             pass
         from PIL import Image
-        self.mark = Image.open(asset("icon.png")).convert("RGB")
+        self.mark = Image.open(asset("icon.png"))
 
         self.refresh(draw=False)
         self.load_looks(network=False)
         self.stage = ui.Stage(root, self.draw, on_focus=self.focused, on_wheel=self.wheel, prefer=self.prefer)
-        self.stage.focus = "tile:" + self.sel_id if self.page == "library" else "main"
+        self.stage.focus = "tile:" + self.sel_id
 
         # The keyboard does what the controller does.
         for key, act in (("<Up>", "up"), ("<Down>", "down"), ("<Left>", "left"), ("<Right>", "right"),
                          ("<Escape>", "b"), ("<Prior>", "lb"), ("<Next>", "rb"), ("<Return>", "a"),
-                         ("<KP_Enter>", "a"), ("<space>", "a"), ("<x>", "x"), ("<m>", "x"), ("<l>", "y"), ("<F11>", "full")):
+                         ("<KP_Enter>", "a"), ("<space>", "a"), ("<x>", "x"), ("<m>", "x"), ("<f>", "y"), ("<s>", "start"),
+                         ("<F11>", "full")):
             try:
                 root.bind(key, lambda e, a=act: (self.action(a), "break")[1])
             except tk.TclError:
@@ -1556,72 +1564,52 @@ class App:
 
     # -- what each game looks like
 
-    def load_looks(self, network):
-        """Colours and artwork for every game. network=False: only what's on this computer."""
-        infos = [(g.id, g.info, g.repo_dir) for g in self.games]
+    def load_looks(self, network, force=False):
+        """Colours, facts and the case picture for every game. network=False: only what's ready on this computer.
+        force: look in every repo for artwork, whether it's had a push or not. Returns the games whose picture changed."""
+        from concurrent.futures import ThreadPoolExecutor
         with self.look_lock:
-            from PIL import Image
-            from concurrent.futures import ThreadPoolExecutor
-            get = lambda i, names: game_file(i[1], i[2], names, network)
-            with ThreadPoolExecutor(8) as pool:
-                themes = list(pool.map(lambda i: get(i, ("launcher/theme.h", "launcher/look.h")), infos))
-                heroes = list(pool.map(lambda i: get(i, ("docs/hero.jpg", "docs/hero.png")), infos))
-                banners = list(pool.map(lambda i: get(i, ("docs/banner.jpg", "docs/banner.png")), infos))
-                tall = list(pool.map(lambda i: get(i, ("docs/cover.jpg", "docs/cover.png")), infos))
-            seen, pals, arts, covers = [], {}, {}, {}
-            tall_of = {i[0]: t for i, t in zip(infos, tall)}
-            for (gid, info, _), theme, hero, banner in zip(infos, themes, heroes, banners):
-                path, crop = (hero, looks.WHOLE) if hero else \
-                    (banner, looks.CROPS.get(info["repo"].lower(), looks.DEFAULT_CROP)) if banner else \
-                    (asset("zonehammer_banner.png"), looks.HAMMER)
-                if not (hero or banner or network):     # not known yet: no picture rather than a wrong one
-                    pals[gid] = (theme and self.read_theme(theme)) or dict(looks.DEFAULT)
-                    continue
-                stamp = (path, os.path.getmtime(path))
-                have = self.art.get(gid)
-                try:
-                    if not have or have[2] != stamp:
-                        im = Image.open(path)
-                        im.draft("RGB", (1920, 1280))
-                        im = im.convert("RGB")
-                        im.thumbnail((2560, 1600))
-                        have = (im, crop, stamp)
-                except OSError:
-                    have = have or (Image.open(asset("zonehammer_banner.png")).convert("RGB"), looks.HAMMER, stamp)
-                arts[gid] = have
-                covers[gid] = self.read_cover(gid, info, tall_of[gid], have, bool(hero or banner))
-                pal = self.read_theme(theme) if theme else None
-                # A launcher still wearing an older game's colours, or with none to read: use the art's.
-                if pal is None or any(looks.similar(pal, p) for p in seen):
-                    pal = looks.palette_from_image(have[0]) if hero or banner else dict(looks.DEFAULT)
-                else:
-                    seen.append(pal)
-                pals[gid] = pal
-            changed = pals != self.palettes or {k: v[2] for k, v in arts.items()} != \
-                {k: v[2] for k, v in self.art.items()} or \
-                {k: v[2] for k, v in covers.items()} != {k: v[2] for k, v in self.covers.items()}
-            self.palettes, self.art, self.covers = pals, arts, covers
-            if changed:
-                self.shots = {}
+            changed, missed = [], []
+
+            def one(g):
+                info = g.info
+                if network and (force or artwork.due(CACHE_DIR, info)):
+                    if artwork.sync(CACHE_DIR, OWNER, info, fetch) is None:
+                        missed.append(g)
+                    self.q.put(("scanned", g.id))
+                facts = gameinfo.about(info["repo"], game_file(info, g.repo_dir, ("docs/game.json",), network))
+                before = self.fronts.get(g.id)
+                front = self.make_front(g, network)
+                if front:
+                    self.fronts[g.id] = front
+                if "colours" not in facts:
+                    facts["colours"] = self.own_colours(g, front, network)
+                self.facts[g.id] = facts
+                if front and (before is None or before[1] != front[1]):
+                    if before is not None:
+                        changed.append(g)
+                    self.q.put(("draw", None))
+
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(one, list(self.games)))
+            self.missed = missed
             return changed
 
-    def read_cover(self, gid, info, path, art, own):
-        """(picture, which part of it, stamp) for a game's cover."""
-        from PIL import Image
-        old = self.covers.get(gid)
-        stamp = (path, os.path.getmtime(path)) if path else art[2]
-        if old and old[2] == stamp:
-            return old
-        if path:
-            try:
-                im = Image.open(path).convert("RGB")
-                im.thumbnail((900, 1350))
-                return im, None, stamp
-            except OSError:
-                pass
-        name = os.path.basename(str(art[2][0]))
-        box = looks.COVERS.get(info["repo"].lower()) if own and "banner" in name else None
-        return art[0], box or looks.find_cover(art[0], art[1]), art[2]
+    def own_colours(self, g, front, network):
+        """For a game that gameinfo.py doesn't have: from its launcher, or its artwork."""
+        path = game_file(g.info, g.repo_dir, ("launcher/theme.h", "launcher/look.h"), network)
+        pal = self.read_theme(path) if path else None
+        if pal and front:
+            # A launcher that still has the last recomp's colours: its artwork knows better.
+            for o in self.games:
+                p = o is not g and game_file(o.info, o.repo_dir, ("launcher/theme.h", "launcher/look.h"), network)
+                q = p and self.read_theme(p)
+                if q and looks.similar(pal, q):
+                    pal = None
+                    break
+        if pal is None and front:
+            pal = looks.palette_from_image(front[0])
+        return styles.from_accent(pal["accent"]) if pal else styles.PLAIN
 
     @staticmethod
     def read_theme(path):
@@ -1631,40 +1619,121 @@ class App:
         except OSError:
             return None
 
-    def pal(self, g):
-        fixed = looks.THEMES.get(self.cfg.get("look"))
-        return fixed or self.palettes.get(g.id) or looks.DEFAULT
+    @staticmethod
+    def open_picture(pic):
+        """A picture from a repo, no bigger than it needs to be; None if it can't be read."""
+        from PIL import Image
+        try:
+            im = Image.open(pic.file)
+            im.draft("RGB", (2560, 1600))
+            im = im.convert("RGB")
+            im.thumbnail((2560, 1600))
+            return im
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None
 
-    def shot(self, kind, g, w, h, *args):
-        """A picture made from a game's art, kept for next time."""
-        w, h = round(w), round(h)
-        key = (kind, g.id, w, h) + args
+    def make_front(self, g, work):
+        """(picture for the case, stamp). It's kept ready cut in the cache, so opening is quick.
+        work=False: only that one."""
+        from PIL import Image
+        base = os.path.join(CACHE_DIR, "looks", g.info["repo"])
+        file, note = os.path.join(base, "front.jpg"), os.path.join(base, "front.json")
+        try:
+            with open(note, encoding="utf-8") as f:
+                stamp = json.load(f)["stamp"]
+            im = Image.open(file).convert("RGB")
+        except (OSError, ValueError, KeyError, TypeError):
+            im = stamp = None
+        if not work:
+            return (im, stamp) if im else None
+        pics = artwork.found(CACHE_DIR, g.info, g.repo_dir)
+        own = self.cfg.get("frames", {}).get(g.id)
+        want = json.dumps([VERSION, sorted((p.path, p.sha) for p in pics), own])
+        if im and stamp == want or not pics:
+            return (im, stamp) if im else None
+        opened = {}
+
+        def get(pic):
+            if pic.path not in opened:
+                opened[pic.path] = self.open_picture(pic)
+            return opened[pic.path]
+        try:
+            got = artwork.choose(pics, get, own)
+            if not got:
+                return (im, stamp) if im else None
+            w, h = shelf.ART[2:]
+            im = artwork.cut(get(got[0]), w * shelf.M, h * shelf.M, got[1])
+            os.makedirs(base, exist_ok=True)
+            im.save(file + ".part", "JPEG", quality=93)
+            os.replace(file + ".part", file)
+            with open(note, "w", encoding="utf-8") as f:
+                json.dump({"stamp": want}, f)
+        except (OSError, ValueError):
+            pass
+        return (im, want) if im else None
+
+    @property
+    def style(self):
+        now = self.cfg.get("style")
+        return now if now in [s[0] for s in styles.STYLES] else "vivid"
+
+    def colours(self, g):
+        return styles.THEMES.get(self.cfg.get("look")) or self.facts.get(g.id, {}).get("colours") or styles.PLAIN
+
+    def pals(self, g, style=None):
+        style, colours = style or self.style, self.colours(g)
+        key = (style, tuple(colours))
+        if key not in self.paints:
+            self.paints[key] = styles.paint(style, colours)
+        return self.paints[key]
+
+    def kept(self, key, make):
+        """A picture that takes a moment to make, kept for next time."""
         im = self.shots.get(key)
-        if im is None and g.id in self.art:
-            if len(self.shots) > 60 + 5 * len(self.games):
+        if im is None:
+            if len(self.shots) > 300 + 8 * len(self.games):
                 self.shots = {}
-            art, crop, _ = self.art[g.id]
-            if kind == "cover":
-                pic, box, _ = self.covers[g.id]
-                im = looks.cover(pic, box, w, h)
-            elif kind == "showcase":
-                pic, box, _ = self.covers[g.id]
-                im = looks.showcase(art, crop, box if pic is art else looks.find_cover(art, crop), w, h, *args)
-            elif kind == "blur":
-                im = looks.blurred(art, crop, w, h, *args)
-            else:
-                im = looks.hero(art, crop, w, h, *args)
-            self.shots[key] = im
+            im = self.shots[key] = make()
         return im
+
+    def case(self, g, w, h, sharp, quick=False):
+        """A game's case, w x h pixels, with see-through corners. quick: for a frame of the pop-up."""
+        from PIL import Image
+        w, h = max(1, round(w)), max(1, round(h))
+        front, stamp = self.fronts.get(g.id) or (None, None)
+        facts = self.facts.get(g.id, {})
+        colours = facts.get("colours") or styles.PLAIN
+        band = facts.get("band") or looks.mix(colours[0], "#000000", .35)
+        name = (g.id, stamp, band, g.inst, bool(sharp), g.short)
+        big = self.kept(("big",) + name, lambda: shelf.case(front, g.short, band, facts.get("ink") or looks.on_colour(band),
+                                                            sharp, not g.inst))
+        if quick:
+            return big.resize((w, h), Image.BILINEAR, reducing_gap=1.5)
+        return self.kept(("case", w, h) + name, lambda: big.resize((w, h), Image.LANCZOS, reducing_gap=3))
+
+    def put_case(self, p, g, x, y, w, h, quick=False):
+        im = self.case(g, w * p.s, h * p.s, p.pal.get("sharp"), quick)
+        p.img.paste(im, p.px(x, y), im)
+
+    def put_shadow(self, p, x, y, w, h, blur, drop, strength):
+        pw, ph, b = round(w * p.s), round(h * p.s), blur * p.s
+        m, pad = self.kept(("shadow", pw, ph, round(b, 1), strength), lambda: self.soft(pw, ph, b, strength))
+        x0, y0 = p.px(x, y + drop)
+        p.img.paste((0, 0, 0), (x0 - pad, y0 - pad, x0 - pad + m.width, y0 - pad + m.height), m)
+
+    @staticmethod
+    def soft(w, h, blur, strength):
+        m, pad = shelf.shadow(w, h, blur)
+        return m.point(lambda v: int(v * strength)), pad
 
     @property
     def sel(self):
         return next((g for g in self.games if g.id == self.sel_id), self.games[0])
 
-    SORTS = [("newest", "newest first"), ("played", "last played first"), ("name", "A to Z")]
+    SORTS = [("newest", "Newest first"), ("played", "Last played first"), ("name", "A to Z")]
 
     def ordered(self):
-        """The games as both pages show them."""
+        """The games in the order that's picked."""
         how = self.cfg.get("sort")
         games = list(reversed(self.games))          # GitHub's list is oldest first
         if how == "name":
@@ -1675,7 +1744,7 @@ class App:
         return games
 
     def shown(self):
-        """The library's games, with its filter."""
+        """The games on the shelf, with the filter."""
         test = {"in": lambda g: g.inst, "new": lambda g: g.new, "out": lambda g: not g.inst}.get(self.filter)
         return [g for g in self.ordered() if not test or test(g)]
 
@@ -1760,8 +1829,12 @@ class App:
                         g.latest, g.notes = rel.get("tag_name"), rel.get("body")
                         ok = True
             self.q.put(("refresh", None))
-            if self.load_looks(network=True):
-                self.q.put(("draw", None))
+            changed = self.load_looks(network=True)
+            if found and not self.missed:
+                self.cfg["scanned"] = time.time()
+            self.q.put(("draw", None))
+            if changed:
+                self.q.put(("say", "New artwork for " + ", ".join(g.short for g in changed)))
         except Exception:
             pass
         self.checking = False
@@ -1779,7 +1852,7 @@ class App:
             self.sel_id = self.games[0].id
         new = [g.info["name"] for g in self.games if g.id not in had]
         if new:
-            self.set_status("New game: " + ", ".join(new))
+            self.set_status("New game: " + ", ".join(new) if len(new) < 3 else f"{len(new)} new games")
         self.refresh()
 
     def refresh(self, draw=True):
@@ -1795,43 +1868,49 @@ class App:
     # -- drawing: what every page has
 
     def draw(self, st):
-        if self.page in ("install", "progress", "finish"):
-            g = self.page_game
-        else:
-            g = self.sel
-        p = st.new_painter(self.pal(g))
+        g = self.page_game if self.page in ("install", "progress", "finish", "adjust") else self.sel
+        p = st.new_painter(self.pals(g))
+        shelf.backdrop(p, p.pals, st.W, st.H)
         getattr(self, "draw_" + (self.page or "home"))(st, p, g)
         for d in self.dialogs:
             st.flatten(p)
             self.draw_dialog(st, p, d)
         return p
 
-    def draw_top(self, st, p, art_under=False):
+    def put_mark(self, st, p, x, y, h):
+        """The ZoneHammer mark, in the colour of the writing."""
         from PIL import Image
-        n = round(40 * st.s)
-        key = ("mark", n)
-        if key not in self.shots:
-            self.shots[key] = self.mark.resize((n, n), Image.LANCZOS)
-        from PIL import ImageChops
-        x, y = p.px(40, 10)
-        under = p.img.crop((x, y, x + n, y + n))
-        p.img.paste(ImageChops.lighter(under, self.shots[key]), (x, y))
-        p.text(94, 30, "ZONELAUNCHER", 24, None, "title", spacing=1)
+
+        def make():
+            m = self.mark.convert("L").point(lambda v: min(255, int(max(0, v - 58) * 1.9)))
+            box = m.point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0) + m.size
+            m = m.crop(box)
+            n = max(1, round(h * st.s))
+            return m.resize((max(1, round(m.width * n / m.height)), n), Image.LANCZOS)
+        m = self.kept(("mark", round(h * st.s)), make)
+        x0, y0 = p.px(x, y)
+        p.img.paste(looks.rgb(p.pal["text"]), (x0, y0, x0 + m.width, y0 + m.height), m)
+        return m.width / st.s
 
     def draw_foot(self, st, p, keys):
-        c, y = p.pal, st.H - 23
+        c, y = p.use("ground"), st.H - 27
         busy = f"{self.job['verb']} {self.job['g'].short}: {int(self.job['pct'])}%" if self.job else ""
         if busy and self.line_n > 1:
             busy += f" ({self.line_n - len(self.line)} of {self.line_n})"
         fresh = self.status if time.time() - self.status_at < 12 else ""
-        p.text(40, y, fresh or busy or f"ZoneLauncher {VERSION}", 14, c["text"] if fresh else c["dim"])
-        self.draw_keys(p, st.W - 40, y, keys)
+        x = 46
+        for k, label in keys:
+            x += p.pill(x, y, k) + 9
+            p.text(x, y, label, 15)
+            x += p.width(label, 15) + 24
+        p.text(st.W - 46, y, p.fit(fresh or busy or f"ZoneLauncher {VERSION}", 15, st.W - 60 - x), 15,
+               c["text"] if fresh or busy else c["dim"], "medium" if fresh or busy else "body", "r")
 
     def keys(self, *pairs):
         """(controller button, keyboard key, what it does), for the one that's in use."""
         return [(a if self.pad.connected else b, t) for a, b, t in pairs]
 
-    # -- the library
+    # -- the shelf: every game, with the picked one popped up and its details beside it
 
     def status_line(self, g):
         ls = self.launch_state(g)
@@ -1844,276 +1923,232 @@ class App:
         if self.job and self.job["g"] is g:
             return f"{self.job['verb']}, {int(self.job['pct'])}% done"
         if not g.inst:
-            return "Not installed yet. Needs your own disc and about 14 GB"
-        v = f"Version {g.ver} installed" if g.ver else "Installed"
+            return "Not installed yet. It needs your own disc and about 14 GB"
+        v = f"Version {g.ver}" if g.ver else "Installed"
         if g.new:
-            return f"{v}, {g.new} is out"
-        t = self.played(g)
-        return v + (", up to date" if g.latest else "") + (f". Played for {t}" if t else "")
+            return f"{v} installed, {g.new} is out"
+        return v + (", up to date" if g.latest else "")
 
-    # The two pages that show every game share their top line: tabs, updates, settings.
+    FILTERS = [("all", "All"), ("in", "Installed"), ("new", "Updates"), ("out", "Not installed")]
+    EMPTY = {"in": "Nothing is installed yet", "new": "Every game is up to date", "out": "Every game is installed"}
 
     def draw_bar(self, st, p):
         c, W = p.pal, st.W
-        self.draw_top(st, p)
-        x = 94 + p.width("ZONELAUNCHER", 24, "title", 1) + 30
-        for id, t, view in (("tab:showcase", "Showcase", None), ("tab:library", "Library", "library")):
-            w = p.width(t, 16, "bold") + 32
-
-            def draw(q, wd, hot, down, x=x, w=w, t=t, on=self.page == view):
-                q.text(x + w / 2, 30, t, 16, None if on or hot else looks.mix(c["dim"], c["text"], .5), "bold", "c")
-                if on or hot:
-                    q.rect(x, 49, w, 3, c["accent"] if on else c["edge"])
-            st.add(id, x, 8, w, 44, draw, lambda v=view: self.show_view(v))
-            x += w + 4
-        w = p.width("Settings", 16, "medium") + 36
-        x = W - 48 - w
-        st.button("settings", x, 12, w, 40, "Settings", self.show_settings)
-        n = sum(bool(g.new) for g in self.games)
-        if n:
-            t = f"Update all ({n})" if n > 1 else "Update 1 game"
-            w = p.width(t, 16, "medium") + 36
-            x -= w + 10
-            st.button("updateall", x, 12, w, 40, t, self.update_all, enabled=not self.busy, accent=True)
-        if self.self_update:
-            t = f"ZoneLauncher {self.self_update[0].lstrip('v')} is out"
-            w = p.width(t, 16, "medium") + 36
-            st.button("selfup", x - w - 10, 12, w, 40, t, self.update_self, enabled=not self.busy, accent=True)
-
-    def show_view(self, view):
-        self.view = self.page = view
-        self.page_game = None
-        self.grid_at = None
-        self.cfg["view"] = view or "showcase"
-        if view == "library" and self.sel not in self.shown():
-            self.filter = "all"
-        self.stage.focus = "tile:" + self.sel.id if view == "library" else "main"
-        self.stage.redraw()
-
-    def can_play(self, g):
-        return g.inst and not self.launch and not (self.job and self.job["g"] is g)
-
-    def badge(self, p, x, y, text, fill, ink):
-        w = p.width(text, 14, "bold") + 24
-        p.rect(x, y, w, 26, fill)
-        p.text(x + w / 2, y + 13, text, 14, ink, "bold", "c")
-        return x + w + 8
-
-    def paint_showcase(self, st, p, g):
-        im = self.shot("showcase", g, *st.size, round(st.s, 4), p.pal["bg"])
-        if im:
-            p.img.paste(im, (0, 0))
-
-    # -- the showcase: one game over the whole window, the rest as covers along the bottom
-
-    def draw_home(self, st, p, g):
-        c, W, H = p.pal, st.W, st.H
-        self.paint_showcase(st, p, g)
-        self.draw_bar(st, p)
-        low = H - 72                    # where the covers stand
-
-        # The game: its name, how it stands, and what to do with it.
-        name, lines, size = g.short.upper(), [g.short.upper()], 104
-        while p.width(name, size, "title", 1) > 560 and size > 40:
-            size -= 2
-        words = name.split()
-        if size < 88 and len(words) > 1:
-            cut = min(range(1, len(words)), key=lambda i: max(len(" ".join(words[:i])), len(" ".join(words[i:]))))
-            lines, size = [" ".join(words[:cut]).rstrip(":"), " ".join(words[cut:])], 88
-            while max(p.width(l, size, "title", 1) for l in lines) > 600 and size > 34:
-                size -= 2
-        total = 40 + len(lines) * size * .92 + 160
-        y = 76 + max(0, (low - 192 - 24 - 76 - total) / 2)
-        x = 48
-        if self.is_fresh(g):
-            x = self.badge(p, x, y, "New", c["accent"], looks.on_colour(c["accent"]))
-        self.badge(p, x, y, "Update ready" if g.new else "Installed" if g.inst else "Not installed",
-                   looks.mix(c["bg"], c["text"], .2), c["text"])
-        y += 40 + size * .46
-        for l in lines:
-            p.text(46, y, l, size, None, "title", spacing=1)
-            y += size * .92
-        y += 20 - size * .46
-        p.text(48, y, "RECOMPILED", 25, c["head"], "name", spacing=7)
-        y += 36
-        p.text(48, y, self.status_line(g), 17)
-        y += 28
-
-        mine = self.job and self.job["g"] is g
-        if mine:
-            main = ("SHOW PROGRESS", self.show_progress, True)
-        elif not g.inst:
-            main = ("INSTALL", lambda: self.open_game(g), not self.busy)
-        else:
-            main = ("PLAY", lambda: self.play(g), True)
-        ls = None if mine else self.launch_state(g)
-        if ls:
-            main = ("STARTING" if ls == "busy" else "PLAYING", lambda: None, True)
-            w = p.width("STARTING...", 30, "title", 1) + 90
-        else:
-            w = max(196, p.width(main[0], 30, "title", 1) + 90)
-        st.button("main", 48, y, w, 60, *main, primary=True, default=True, working=ls, size=30)
-        x = 48 + w + 12
-        more = [("manage", "Manage", self.show_manage, True), ("notes", "What's new", lambda: self.show_notes(g), bool(g.notes))]
-        if not mine and g.new:
-            more.insert(0, ("update", f"Update to {g.new}", lambda: self.open_game(g), not self.busy))
-        for id, t, cb, on in more:
-            w = p.width(t, 18, "medium") + 44
-            st.button(id, x, y, w, 60, t, cb, enabled=on, accent=id == "update", size=18)
-            x += w + 12
-
-        # The covers
-        games, gap = self.ordered(), 12
-        big, small = (128, 192), (92, 138)
-        n = max(1, int((W - 96 - big[0] + small[0] + gap) // (small[0] + gap)))
-        idx = games.index(g)
-        if len(games) > n:
-            self.strip = min(max(self.strip, idx - n + 2), max(0, idx - 1))
-        self.strip = max(0, min(self.strip, len(games) - n))
-        x = 48
-        for t in games[self.strip:self.strip + n]:
-            tw, th = big if t is g else small
-            self.add_cover(st, t, x, low - th, tw, th, t is g)
-            x += tw + gap
-        if len(games) > n:              # where you are in a row that doesn't fit
-            track = W - 96
-            p.rect(48, low + 14, track, 3, c["panel"])
-            p.rect(48 + track * self.strip / len(games), low + 14, track * n / len(games), 3, c["accent"])
-        start = [("Start", "", "Update ZoneLauncher")] if self.self_update and self.pad.connected else []
-        self.draw_foot(st, p, self.keys(*start, ("LB / RB", "PgUp / PgDn", "Change game"), ("A", "Enter", "Select"),
-                                        ("X", "M", "Manage"), ("Y", "L", "Library")))
-
-    def add_cover(self, st, t, x, y, w, h, on):
-        pic = self.shot("cover", t, w * st.s, h * st.s)
-        go = lambda: self.focus_main(st)
-
-        def draw(q, wd, hot, down):
-            c = q.pal
-            self.paint_cover(q, t, pic, x, y, w, h, 0 if on or hot else .16)
-            mine = self.job and self.job["g"] is t
-            tag = f"{int(self.job['pct'])}%" if mine else "Update" if t.new else "Install" if not t.inst else ""
-            if tag and not on:
-                loud = mine or t.new
-                q.rect(x, y + h - 24, w, 24, c["accent"] if loud else c["panel"])
-                q.text(x + w / 2, y + h - 12, tag, 14, looks.on_colour(c["accent"]) if loud else c["text"], "bold", "c")
-            if on:
-                q.rect(x - 3, y - 3, w + 6, h + 6, None, c["accent"], 3)
-            elif hot:
-                q.rect(x, y, w, h, None, c["text"], 2)
-        st.add("tile:" + t.id, x, y, w, h, draw, go if on else lambda: self.select(t))
-
-    def paint_cover(self, q, t, pic, x, y, w, h, dark):
-        from PIL import Image
-        if not pic:
-            q.rect(x, y, w, h, q.pal["panel"])
-            for i, l in enumerate(q.wrap(t.short, 17, w - 12, "name")[:5]):
-                q.text(x + w / 2, y + 22 + i * 20, l, 17, None, "name", "c")
-            return
-        if not t.inst:                  # not on this computer: grey
-            grey = pic.convert("L").convert("RGB")
-            pic, dark = Image.blend(grey, pic, .2), dark + .25
-        if dark:
-            pic = Image.blend(pic, Image.new("RGB", pic.size, q.pal["bg"]), min(.8, dark))
-        q.img.paste(pic, q.px(x, y))
-
-    # -- the library: every game at once
-
-    FILTERS = [("all", "All"), ("in", "Installed"), ("new", "Updates"), ("out", "Not installed")]
-
-    def draw_library(self, st, p, g):
-        c, W, H = p.pal, st.W, st.H
-        im = self.shot("blur", g, *st.size, c["bg"], .8)
-        if im:
-            p.img.paste(im, (0, 0))
-        self.draw_bar(st, p)
-
-        # Filters on the left, the order on the right
-        every = self.ordered()
+        x = 46 + self.put_mark(st, p, 46, 19, 36) + 16
+        every = self.games
         count = {"all": len(every), "in": sum(t.inst for t in every), "new": sum(bool(t.new) for t in every),
                  "out": sum(not t.inst for t in every)}
-        x = 48
         for key, t in self.FILTERS:
             t = f"{t} {count[key]}"
-            w = p.width(t, 16, "bold") + 34
+            w = p.width(t, 16, "bold") + 30
 
             def draw(q, wd, hot, down, x=x, w=w, t=t, on=key == self.filter):
-                fill = c["text"] if on else looks.mix(c["bg"], c["text"], .24 if hot else .15)
-                q.rect(x, 78, w, 42, fill)
-                q.text(x + w / 2, 99, t, 16, c["bg"] if on else c["text"], "bold", "c")
-            st.add("filter:" + key, x, 78, w, 42, draw, lambda k=key: self.set_filter(k))
+                if on or hot:
+                    q.fill("button", x, 14, w, 44, c["text"] if on else c["button"])
+                q.text(x + w / 2, 36, t, 16, c["bg"] if on else None, "bold", "c")
+            st.add("filter:" + key, x, 14, w, 44, draw, lambda k=key: self.set_filter(k), ring="button")
             x += w + 8
-        how = dict(self.SORTS).get(self.cfg.get("sort"), self.SORTS[0][1])
-        t = "Sort: " + how
-        w = p.width(t, 16, "medium") + 36
-        st.button("sort", W - 48 - w, 78, w, 42, t, self.next_sort)
+        right = [("settings", "Settings", self.show_settings, True, False)]
+        n = count["new"]
+        if n:
+            right.append(("updateall", f"Update all ({n})" if n > 1 else "Update 1 game", self.update_all, not self.busy, False))
+        right.append(("sort", "Sort: " + dict(self.SORTS).get(self.cfg.get("sort"), self.SORTS[0][1]), self.next_sort, True, False))
+        if self.self_update:
+            right.append(("selfup", f"Get ZoneLauncher {self.self_update[0].lstrip('v')}", self.update_self, not self.busy, True))
+        x = W - 40
+        for id, t, cb, on, loud in right:
+            w = p.width(t, 16, "bold") + 28
+            x -= w
+            st.button(id, x, 14, w, 44, t, cb, enabled=on, accent=loud, flat=not loud)
+            x -= 8
 
+    def draw_home(self, st, p, g):
+        u, W, H = p.pals, st.W, st.H
         games = self.shown()
-        top, gap = 144, 20
-        n = self.grid_n = max(3, round((W - 96 + gap) / 200))
-        tw = (W - 96 - (n - 1) * gap) / n
-        rows = max(1, int((H - 48 - top + 12) // 270))
-        rh = (H - 48 - top + 12) / rows
-        th = rh - 78
-        have = (len(games) + n - 1) // n
-        if g in games and self.grid_at != g.id:         # it moved to another game: show that row
-            row = games.index(g) // n
-            self.grid_up = min(max(self.grid_up, row - rows + 1), row)
-        self.grid_at = g.id
-        self.grid_up = max(0, min(self.grid_up, have - rows))
-        seen = games[self.grid_up * n:(self.grid_up + rows) * n]
-        for i, t in enumerate(seen):
-            self.add_card(st, t, 48 + i % n * (tw + gap), top + i // n * rh, tw, th, t is g, t is g or not i and g not in seen)
-        if have > rows:
-            track = rows * rh - 12
-            p.rect(W - 30, top, 4, track, c["panel"])
-            p.rect(W - 30, top + track * self.grid_up / have, 4, track * rows / have, c["accent"])
-        if not games:
-            p.text(W / 2, H / 2, "Everything is up to date" if self.filter == "new" else
-                   "Every game is installed" if self.filter == "out" else "Nothing is installed yet", 22, None, "bold", "c")
-        self.draw_foot(st, p, self.keys(("LB / RB", "PgUp / PgDn", "Filter"), ("A", "Enter", "Open"),
-                                        *([("X", "X", "Play")] if self.can_play(g) else []), ("Y", "L", "Showcase")))
+        L = self.L = shelf.Layout(W, H, len(games))
+        at = games.index(g) if g in games else -1
+        if at >= 0:                     # keep its shelf in sight
+            row = at // L.per
+            self.up = min(max(self.up, row - L.rows + 1), row)
+        self.up = max(0, min(self.up, L.have - L.rows))
+        row = at // L.per - self.up if at >= 0 else 0
+        shelf.shelves(p, u, L, row)
+        self.draw_bar(st, p)
 
-    def add_card(self, st, t, x, y, w, h, on, default):
-        pic = self.shot("cover", t, w * st.s, h * st.s)
+        seen = list(enumerate(games))[self.up * L.per:(self.up + L.rows) * L.per]
+        for i, t in seen:
+            r = i // L.per - self.up
+            x, y = L.place(i, r, at % L.per if r == row and at >= 0 else None)
+            if t is g:
+                x, y, w, h = L.popped(i, r, L.grow)
+                self.put_shadow(p, x, y, w, h, 15, 14, .6)
+            else:
+                self.put_shadow(p, x, y, L.w, L.h, 6, 5, .38)
+                if L.label:
+                    p.text(x + L.w / 2, y + L.h + 13, p.fit(t.short, 15, L.w + 8, "name"), 15,
+                           u["panel" if r == row else "tray"]["text"], "name", "c")
+        for i, t in seen:
+            if t is not g:
+                r = i // L.per - self.up
+                x, y = L.place(i, r, at % L.per if r == row and at >= 0 else None)
+                self.add_case(st, u, t, x, y, L.w, L.h)
+        if at >= 0:
+            self.add_picked(st, u, g, L, at, row)
+        if not games:
+            p.use("panel")
+            p.big(L.X0 + 40, L.y(0) + L.th / 2, self.EMPTY.get(self.filter, "No games found"), 34)
+        if L.have > L.rows:             # there are more shelves than fit
+            t = L.BOT - L.TOP
+            p.fill("chip", L.X0 - 18, L.TOP, 6, t, u["ground"]["button"])
+            p.fill("chip", L.X0 - 18, L.TOP + t * self.up / L.have, 6, t * L.rows / L.have, u["ground"]["text"])
+        p.use("panel")
+        self.draw_info(st, p, g, L)
+        self.draw_foot(st, p, self.keys(("LB / RB", "PgUp / PgDn", "Change game"), ("A", "Enter", self.main_action(g)[0]),
+                                        ("X", "M", "Manage"), ("Y", "F", "Filter"), ("Start", "S", "Settings")))
+        p.use("ground")
+
+    def tag(self, g):
+        if self.job and self.job["g"] is g:
+            return f"{int(self.job['pct'])}%"
+        return "Update" if g.new else "" if g.inst else "New" if self.is_fresh(g) else "Install"
+
+    def put_tag(self, q, u, t, x, y, w, h):
+        """The sticker on the artwork."""
+        text = self.tag(t)
+        if not text:
+            return
+        fill, ink = u["tag"]
+        size = 13 if w < 170 else 15
+        tw, th = q.width(text, size, "bold") + 16, size + 9
+        right, low = x + w - 14 * w / 236, y + h * 254 / 332
+        q.fill("chip", right - tw, low - th, tw, th, fill)
+        q.text(right - tw / 2, low - th / 2, text, size, ink, "bold", "c")
+
+    def add_case(self, st, u, t, x, y, w, h):
+        def draw(q, wd, hot, down):
+            if hot:
+                q.fill("small", x - 3, y - 3, w + 6, h + 6, q.pal["text"])
+            self.put_case(q, t, x, y, w, h)
+            self.put_tag(q, u, t, x, y, w, h)
+        st.add("tile:" + t.id, x, y, w, h, draw, lambda: self.select(t, "tile:" + t.id), ring=None)
+
+    def add_picked(self, st, u, g, L, at, row):
+        full = L.popped(at, row, L.grow)
 
         def draw(q, wd, hot, down):
-            c = q.pal
-            self.paint_cover(q, t, pic, x, y, w, h, 0)
-            if self.is_fresh(t):
-                self.badge(q, x + 8, y + 8, "New", c["accent"], looks.on_colour(c["accent"]))
-            mine = self.job and self.job["g"] is t
-            if mine:
-                q.rect(x, y + h - 7, w, 7, c["panel"])
-                q.rect(x, y + h - 7, w * self.job["pct"] / 100, 7, c["accent"])
-            if on:
-                q.rect(x - 3, y - 3, w + 6, h + 6, None, c["accent"], 3)
-            elif hot:
-                q.rect(x, y, w, h, None, c["text"], 2)
-            name = t.short.upper()
-            lines = [name] if q.width(name, 19, "name", .3) <= w else q.wrap(name, 17, w, "name")[:2]
-            if len(lines) == 2 and ": " in name and q.width(name.split(": ", 1)[1], 17, "name", .3) <= w:
-                a, b = name.split(": ", 1)      # "GUNDAM 3" rather than a "3" by itself
-                lines = [a + ":", b]
-            for i, l in enumerate(lines):
-                q.text(x, y + h + 18 + i * 18, l, 19 if len(lines) == 1 else 17, None, "name", spacing=.3)
-            tag = f"{self.job['verb']} {int(self.job['pct'])}%" if mine else "Update ready" if t.new else \
-                "Installed" if t.inst else "Not installed"
-            q.text(x, y + h + 21 + len(lines) * 18, tag, 15, c["head"] if mine or t.new else looks.mix(c["dim"], c["text"], .3))
-        st.add("tile:" + t.id, x, y, w, h + 66, draw, lambda: self.open_card(t), ring=h, default=default)
+            t = min(1, (time.monotonic() - self.pop_at) / .2)
+            t = 1 - (1 - t) ** 3
+            x, y, w, h = full if t >= 1 else L.popped(at, row, 1 + (L.grow - 1) * t)
+            sharp = q.pal["sharp"]
+            e = 4
+            q.poly(ui.outline("chip" if sharp else "row", x - e, y - e, w + e * 2, h + e * 2, sharp),
+                   u["tag"][0] if sharp else "#ffffff")
+            self.put_case(q, g, x, y, w, h, quick=t < 1)
+            self.put_tag(q, u, g, x, y, w, h)
+        st.painter.use("panel")
+        st.add("tile:" + g.id, *full, draw, lambda: st.focus_on("tile:" + g.id), ring=None, default=True)
+        if time.monotonic() - self.pop_at < .2:
+            self.root.after(1, self.pop, g.id)
 
-    def open_card(self, t):
-        self.sel_id = t.id
-        self.show_view(None)
+    def pop(self, gid):
+        """The picked case growing, a frame at a time."""
+        if self.page is None and self.sel_id == gid and not self.dialogs and not self.stage.pending:
+            self.stage.touch("tile:" + gid)
+            if time.monotonic() - self.pop_at < .24:
+                self.root.after(12, self.pop, gid)
+
+    def main_action(self, g):
+        """What A does: (words, what it calls, whether it can)."""
+        if self.job and self.job["g"] is g:
+            return "Show progress", self.show_progress, True
+        if not g.inst:
+            return "Install", lambda: self.open_game(g), not self.busy
+        ls = self.launch_state(g)
+        if ls:
+            return ("Starting" if ls == "busy" else "Playing"), lambda: None, True
+        return "Play", lambda: self.play(g), True
+
+    def draw_info(self, st, p, g, L):
+        c, x, w = p.pal, L.PX + 26, L.P1 - L.PX - 50
+        facts = self.facts.get(g.id, {})
+        # The name, on as few lines as it fits at a good size
+        size, lines = 46, [g.short]
+        while size > 30 and p.big_width(g.short, size) > w:
+            size -= 2
+        if p.big_width(g.short, size) > w:
+            size, words, lines = 32, g.short.split(), [""]
+            for word in words:
+                t = (lines[-1] + " " + word).strip()
+                if lines[-1] and p.big_width(t, size) > w:
+                    lines.append(word)
+                else:
+                    lines[-1] = t
+        y = L.TOP + 28 + size / 2
+        for l in lines:
+            p.big(x, y, l, size)
+            y += size
+        y += 26 - size / 2
+
+        low = L.BOT - 20
+        # From the bottom up: the buttons, then how it stands
+        half = (w - 8) / 2
+        st.button("manage", x, low - 46, half, 46, "Manage", self.show_manage)
+        st.button("notes", x + half + 8, low - 46, half, 46, "What's new", lambda: self.show_notes(g), enabled=bool(g.notes))
+        by = low - 46 - 10
+        mine = self.job and self.job["g"] is g
+        if g.new and not mine:
+            by -= 46
+            st.button("update", x, by, w, 46, f"Update to {g.new}", lambda: self.open_game(g), enabled=not self.busy)
+            by -= 10
+        t, cb, on = self.main_action(g)
+        by -= 60
+        st.button("main", x, by, w, 60, t, cb, enabled=on, primary=True, working=None if mine else self.launch_state(g))
+        say = p.wrap(self.status_line(g), 17, w)
+        played = self.played(g)
+        if played and not mine:
+            say.append(f"Played for {played}")
+        sy = by - 14 - len(say) * 23
+        p.lines(x, sy + 12, say, 17, height=23)
+
+        rows = [("Released in the US", facts.get("released")), ("Released for", facts.get("platforms")),
+                ("Made by", facts.get("developer")), ("Published by", facts.get("publisher")), ("Type", facts.get("type"))]
+        rows = [r for r in rows if r[1]]
+        chips = []                      # the consoles, on as many lines as they need
+        cx = 0
+        for t in facts.get("platforms") or []:
+            cw = p.width(t, 15, "bold") + 24
+            if not chips or cx + cw > w:
+                chips.append([])
+                cx = 0
+            chips[-1].append((cx, cw, t))
+            cx += cw + 6
+        need = sum(20 + (len(chips) * 36 if isinstance(v, list) else 22) for _, v in rows)
+        gap = min(16, (sy - y - need) / max(1, len(rows)))
+        for label, v in rows:
+            if gap < 2:                 # a small window with a long name: what doesn't fit is left out
+                if y + 42 > sy:
+                    break
+            p.text(x, y + 8, label, 14.5, c["dim"])
+            y += 20
+            if isinstance(v, list):
+                for line in chips:
+                    for cx, cw, t in line:
+                        p.fill("chip", x + cx, y + 2, cw, 31, c["button"])
+                        p.text(x + cx + cw / 2, y + 17.5, t, 15, None, "bold", "c")
+                    y += 36
+            else:
+                p.text(x, y + 11, p.fit(v, 18, w, "bold"), 18, None, "bold")
+                y += 22
+            y += max(3, gap)
 
     def set_filter(self, key):
-        self.filter, self.grid_up, self.grid_at = key, 0, None
+        self.filter, self.up = key, 0
         games = self.shown()
         if games and self.sel not in games:
             self.sel_id = games[0].id
-        if not (self.stage.focus or "").startswith("filter:"):
-            self.stage.focus = "tile:" + self.sel.id if games else "filter:" + key
-        else:
-            self.stage.focus = "filter:" + key
+            self.pop_at = time.monotonic()
+        on_filters = (self.stage.focus or "").startswith("filter:")
+        self.stage.focus = "filter:" + key if on_filters or not games else "tile:" + self.sel.id
         self.stage.redraw()
 
     def next_sort(self):
@@ -2121,76 +2156,83 @@ class App:
         now = self.cfg.get("sort")
         self.cfg["sort"] = keys[(keys.index(now) + 1) % len(keys) if now in keys else 1]
         save_config(self.cfg)
-        self.grid_at = None
         self.stage.redraw()
 
+    def focused(self, id):
+        """Moving onto a case picks it."""
+        if id.startswith("tile:") and self.page is None and not self.dialogs:
+            g = next((g for g in self.games if "tile:" + g.id == id), None)
+            if g and g is not self.sel:
+                self.select(g, id)
+
     def move_grid(self, a):
-        """Up, down, left or right among the library's games, scrolling as needed. False: not one of these."""
+        """Up, down, left or right among the cases. False: not one of these."""
         games, st = self.shown(), self.stage
         i = next((i for i, t in enumerate(games) if "tile:" + t.id == st.focus), None)
-        if i is None or not st.show_ring:
-            return False                # the first press only shows where you are
-        n = self.grid_n
+        if i is None:
+            return False
+        st.show_ring = True
+        n = self.L.per
         if a == "up" and i < n:
             st.focus_on("filter:" + self.filter)
             return True
+        if a == "right" and (i % n == n - 1 or i == len(games) - 1):
+            st.focus_on("main")
+            return True
         to = {"left": i - 1, "right": i + 1, "up": i - n, "down": i + n}[a]
         if a == "down" and to >= len(games) and i // n < (len(games) - 1) // n:
-            to = len(games) - 1         # the last row is shorter
+            to = len(games) - 1         # the last shelf isn't full
         if 0 <= to < len(games) and (a in ("up", "down") or to // n == i // n):
             self.select(games[to], "tile:" + games[to].id)
         return True
 
-    # -- manage: what used to be the three boxes in the middle, beside the art
+    def select(self, g, focus=None):
+        if g.id != self.sel_id:
+            self.pop_at = time.monotonic()
+        self.sel_id = g.id
+        if focus:
+            self.stage.focus = focus
+        self.stage.redraw()
 
-    def show_manage(self):
-        self.open_page("manage", "back")
+    def prefer(self, old, new):
+        """Coming back to the shelf lands on the picked game."""
+        return "tile:" + self.sel.id if new.startswith("tile:") and not old.startswith("tile:") else new
+
+    def step_game(self, d):
+        games = self.shown()
+        if not games:
+            return
+        g = games[(games.index(self.sel) + d) % len(games)] if self.sel in games else games[0]
+        self.select(g, "tile:" + g.id)
+
+    # -- the other pages: the game's case and the page's name at the top, then panels
+
+    TOP = 220               # where the panels start
+
+    def draw_frame(self, st, p, g, title, sub, case=True):
+        p.use("ground")
+        x = 46
+        if case:
+            w, h = 118, 166
+            self.put_shadow(p, x, 30, w, h, 8, 7, .45)
+            self.put_case(p, g, x, 30, w, h)
+            x += w + 28
+        size = 62
+        while p.big_width(title, size) > st.W - x - 220 and size > 30:
+            size -= 2
+        p.big(x - 2, 98, title, size)
+        p.text(x, 148, p.fit(sub, 18, st.W - x - 46, middle=True), 18)
+        self.put_mark(st, p, st.W - 116, 26, 40)
 
     def draw_manage(self, st, p, g):
-        c, W, H = p.pal, st.W, st.H
-        x, w = W - 560, 560
-        im = self.shot("showcase", g, *st.size, round(st.s, 4), c["bg"])
-        if im:                          # the same picture, moved along so that whoever is on it isn't behind the panel
-            left = round((W * .63 - (W - w) / 2 - 20) * st.s)
-            p.img.paste(im.crop((left, 0, im.width, im.height)), (0, 0))
-        self.draw_top(st, p)
-        words, lines = g.short.upper().split(), []
-        for word in words:
-            if lines and len(lines[-1]) + len(word) < 17:
-                lines[-1] += " " + word
-            else:
-                lines.append(word)
-        size = 72
-        while max(p.width(l, size, "title", 1) for l in lines) > W - w - 96 and size > 34:
-            size -= 2
-        y = H - 92 - (len(lines) - .5) * size * .92 - 30
-        for l in lines:
-            p.text(46, y, l.rstrip(":"), size, None, "title", spacing=1)
-            y += size * .92
-        p.text(48, y - size * .46 + 22, "RECOMPILED", 22, c["head"], "name", spacing=6)
-
-        p.rect(x, 0, w, H, looks.mix(c["bg"], c["panel"], .5))
-        p.rect(x, 0, 3, H, c["accent"])
-        x, w = x + 40, w - 88
-        p.text(x, 56, "MANAGE", 40, None, "title", spacing=1)
-        cw = p.width("Close", 16, "medium") + 36
-        st.button("back", x + w - cw, 34, cw, 44, "Close", self.show_home, default=True)
-
-        def part(y, title, line, sub, buttons, middle=False):
-            p.text(x, y, title, 15, c["head"], "bold")
-            p.text(x, y + 28, p.fit(line, 22, w, "bold", middle), 22, None, "bold")
-            p.text(x, y + 54, p.fit(sub, 15, w), 15, c["dim"])
-            bx = x
-            for id, t, cb, on in buttons:
-                bw = p.width(t, 16, "medium") + 40
-                st.button(id, bx, y + 76, bw, 48, t, cb, enabled=on)
-                bx += bw + 10
-
+        W, H = st.W, st.H
+        self.draw_frame(st, p, g, "Manage " + g.short, self.status_line(g))
+        w, h = (W - 92) / 2, (H - self.TOP - 128 - 12) / 2
         latest = (g.latest or "").lstrip("v")
         vb = [("notes", "What's new", lambda: self.show_notes(g), bool(g.notes))]
         if g.new:
             vb.insert(0, ("update", f"Update to {g.new}", lambda: self.open_game(g), not self.busy))
-        elif g.inst:
+        if g.inst:
             vb.append(("rebuild", "Rebuild", lambda: self.open_game(g), not self.busy))
         else:
             vb.insert(0, ("install", "Install", lambda: self.open_game(g), not self.busy))
@@ -2203,153 +2245,315 @@ class App:
         elif g.in_steam:
             sl, ss, sb = "In your library", "With its own artwork", "Refresh artwork"
         else:
-            sl, ss, sb = "Not in your library", "Only if you want it there. Play works without" if g.inst else "Install the game first", \
-                "Add to Steam"
+            sl, ss, sb = "Not in your library", "Only if you want it there. Play works without" if g.inst else \
+                "Install the game first", "Add to Steam"
+        pics = artwork.found(CACHE_DIR, g.info, g.repo_dir)
+        own = g.id in self.cfg.get("frames", {})
         parts = [("Version", f"{g.ver} to {g.new}" if g.new else (g.ver or latest or "Unknown"),
                   "Update ready" if g.new else "The latest release" if latest else "Can't check right now", vb, False),
                  ("Install folder", home_short(g.folder), room, fb, True),
                  ("Steam", sl, ss, [("steam", sb, lambda: self.steam(g),
-                                     bool(g.inst and self.steam_root and not self.busy))], False)]
-        step = min(212, (H - 60 - 120) / 3)
+                                     bool(g.inst and self.steam_root and not self.busy))], False),
+                 ("Picture on the case", "Set by you" if own else "Chosen by ZoneLauncher",
+                  f"{len(pics)} picture{'s' if len(pics) != 1 else ''} found in its repository" if pics else "None found yet",
+                  [("adjust", "Adjust picture", lambda: self.show_adjust(g), bool(pics)),
+                   ("scan", "Scanning..." if self.scanning else "Scan for new artwork", self.scan,
+                    not (self.scanning or self.checking))], False)]
         for i, (title, line, sub, buttons, middle) in enumerate(parts):
-            y = 124 + i * step
-            if i:
-                p.rect(x, y - 34, w, 1, c["edge"])
-            part(y, title, line, sub, buttons, middle)
-        self.draw_keys(p, x + w, H - 23, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
+            x, y = 40 + i % 2 * (w + 12), self.TOP + i // 2 * (h + 12)
+            p.section(x, y, w, h, title)
+            p.text(x + 22, y + 60, p.fit(line, 23, w - 44, "bold", middle), 23, None, "bold")
+            p.text(x + 22, y + 90, p.fit(sub, 16, w - 44), 16, p.pal["dim"])
+            bx = x + 22
+            for id, t, cb, on in buttons:
+                bw = p.width(t, 16, "bold") + 40
+                st.button(id, bx, y + h - 70, bw, 48, t, cb, enabled=on)
+                bx += bw + 10
+        p.use("ground")
+        self.main_button(st, p, "back", "Back to games", self.show_home, default=True)
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
 
-    def draw_keys(self, p, x, y, keys):
-        c = p.pal
-        for k, label in reversed(keys):
-            x -= p.width(label, 14)
-            p.text(x, y, label, 14, c["dim"])
-            kw = max(22, p.width(k, 13, "bold") + 14)
-            x -= kw + 8
-            p.pill(x, y, k, c["text"], c["dim"])
-            x -= 22
+    def main_button(self, st, p, id, text, cb, **k):
+        """The big one at the bottom right; returns where it starts."""
+        w = max(180, p.big_width(text + ("..." if k.get("working") else ""), 29) + 84)
+        st.button(id, st.W - 40 - w, st.H - 112, w, 60, text, cb, primary=True, **k)
+        return st.W - 40 - w
 
-    def focus_main(self, st):
-        st.focus_on("main")
+    # -- the picture on the case
 
-    def select(self, g, focus=None):
-        self.sel_id = g.id
-        if focus:
-            self.stage.focus = focus
+    def show_adjust(self, g):
+        pics = [i for i in artwork.found(CACHE_DIR, g.info, g.repo_dir)]
+        got = artwork.choose(pics, self.open_picture, self.cfg.get("frames", {}).get(g.id))
+        if not got:
+            return self.info("No artwork", f"There's no picture in {g.short}'s repository yet.")
+        self.adj = {"pics": pics, "i": pics.index(got[0]), "im": self.open_picture(got[0]), "frame": got[1], "n": 0}
+        self.open_page("adjust", "in", g)
+
+    def nudge(self, dx=0.0, dy=0.0, zoom=1.0):
+        """Move the picture this much of what's showing, or go in or out."""
+        a = self.adj
+        l, t, r, b = artwork.box(a["im"].size, artwork.SHAPE, a["frame"])
+        x, y, z = artwork.steady(a["im"].size, artwork.SHAPE, a["frame"])
+        self.adj["frame"] = artwork.steady(a["im"].size, artwork.SHAPE, (
+            x + dx * (r - l) / a["im"].width, y + dy * (b - t) / a["im"].height, min(6, max(1, z * zoom))))
+        a["n"] += 1
+        self.stage.touch("picture")
+
+    def next_picture(self, d):
+        a = self.adj
+        for _ in a["pics"]:
+            a["i"] = (a["i"] + d) % len(a["pics"])
+            im = self.open_picture(a["pics"][a["i"]])
+            if im:
+                a["im"], a["frame"] = im, artwork.frame_for(a["pics"][a["i"]], a["pics"], self.open_picture)
+                break
         self.stage.redraw()
 
-    def focused(self, id):
-        """Moving along the row of games shows each one."""
-        if id.startswith("tile:") and self.page in (None, "library") and not self.dialogs:
-            g = next((g for g in self.games if "tile:" + g.id == id), None)
-            if g and g is not self.sel:
-                self.select(g)
+    def save_frame(self, g, own=True):
+        a, frames = self.adj, self.cfg.setdefault("frames", {})
+        if own:
+            pic = a["pics"][a["i"]]
+            frames[g.id] = {"file": pic.path, "sha": pic.sha, "frame": [round(v, 5) for v in a["frame"]]}
+        else:
+            frames.pop(g.id, None)
+        save_config(self.cfg)
+        front = self.make_front(g, True)
+        if front:
+            self.fronts[g.id] = front
+        self.open_page("manage", "adjust", g)
 
-    def prefer(self, old, new):
-        """Going down to the row of games lands on the one that's showing."""
-        return "tile:" + self.sel.id if new.startswith("tile:") and not old.startswith("tile:") else new
+    def draw_adjust(self, st, p, g):
+        W, H, a = st.W, st.H, self.adj
+        self.draw_frame(st, p, g, "Picture for " + g.short, "Move it until it looks right on the case. It's never stretched")
+        h = H - self.TOP - 128
+        cw, lw = 236 * (h - 52) / 332, (W - 92) / 2
+        p.section(40, self.TOP, lw, h, "")
+        x, y = 40 + (lw - cw) / 2, self.TOP + 26
+        k = cw / 236
+        facts = self.facts.get(g.id, {})
+        band = facts.get("band") or looks.mix(self.colours(g)[0], "#000000", .35)
 
-    def step_game(self, d):
-        games = self.ordered()
-        g = games[(games.index(self.sel) + d) % len(games)]
-        keep = self.stage.focus or ""
-        self.select(g, "tile:" + g.id if keep.startswith("tile:") else "main")
+        def draw(q, wd, hot, down, x=x, y=y):
+            s = q.s
+            ax, ay, aw, ah = (v * k for v in shelf.ART)
+            shell = self.kept(("shell", g.id, round(cw * s), q.pal["sharp"]), lambda: shelf.case(
+                None, g.short, band, facts.get("ink") or looks.on_colour(band), q.pal["sharp"], False).resize(
+                    (round(cw * s), round(332 * k * s))))
+            q.img.paste(shell, q.px(x, y), shell)
+            q.img.paste(artwork.cut(a["im"], aw * s, ah * s, a["frame"]), q.px(x + ax, y + ay))
+        st.add("picture", x, y, cw, 332 * k, draw, lambda: None, ring=None,
+               drag=lambda dx, dy: self.nudge(-dx / (shelf.ART[2] * k), -dy / (shelf.ART[3] * k)))
 
-    # -- the other pages: the game's art in a strip at the top, then panels
+        x, w = 52 + lw, lw
+        pic, n = a["pics"][a["i"]], len(a["pics"])
+        p.section(x, self.TOP, w, 128, "Picture")
+        p.text(x + 22, self.TOP + 60, p.fit(pic.path, 21, w - 44, "bold", True), 21, None, "bold")
+        p.text(x + 22, self.TOP + 92, f"{a['i'] + 1} of {n} in its repository", 16, p.pal["dim"])
+        t = "Next picture"
+        bw = p.width(t, 16, "bold") + 40
+        st.button("next", x + w - 22 - bw, self.TOP + 68, bw, 46, t, lambda: self.next_picture(1), enabled=n > 1)
+        y, h2 = self.TOP + 140, h - 140
+        p.section(x, y, w, h2, "Position")
+        bw, gap = 116, 10
+        cy = y + 46 + max(0, (h2 - 46 - 192) / 2)
+        for id, t, bx, by, args in (("up", "Up", 1, 0, (0, -.04)), ("left", "Left", 0, 1, (-.04, 0)),
+                                    ("right", "Right", 2, 1, (.04, 0)), ("down", "Down", 1, 2, (0, .04)),
+                                    ("in", "Closer", 3.3, 0, (0, 0, 1.06)), ("out", "Further", 3.3, 1, (0, 0, 1 / 1.06))):
+            st.button("move:" + id if id not in ("in", "out") else id, x + 22 + bx * (bw + gap), cy + by * 62, bw, 48, t,
+                      lambda args=args: self.nudge(*args), default=id == "in")
+        p.use("ground")
+        left = self.main_button(st, p, "save", "Save", lambda: self.save_frame(g))
+        st.button("cancel", left - 122, H - 112, 110, 60, "Cancel", lambda: self.open_page("manage", "adjust", g))
+        if g.id in self.cfg.get("frames", {}):
+            st.button("auto", 40, H - 112, 220, 60, "Let ZoneLauncher choose", lambda: self.save_frame(g, False))
+        self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")) +
+                       [("Right stick" if self.pad.connected else "Wheel", "Closer or further")])
 
-    def draw_frame(self, st, p, g, title, sub, right=""):
-        from PIL import Image
-        c, s = p.pal, st.s
-        key = ("strip", g.id, st.size[0], round(s, 4), c["bg"])
-        im = self.shots.get(key)
-        if im is None:
-            full = self.shot("hero", g, st.size[0], 300 * s, round(s, 4), c["bg"], .4, .22)
-            if full:
-                im = Image.new("RGB", (st.size[0], round(220 * s)), c["bg"])
-                top = full.crop((0, 0, st.size[0], round(220 * s)))
-                fade = Image.new("L", (1, im.height))
-                fade.putdata([int(255 * (1 - looks.ease((i / im.height - .5) / .47))) for i in range(im.height)])
-                im.paste(top, (0, 0), fade.resize(top.size))
-                self.shots[key] = im
-        if im:
-            p.img.paste(im, (0, 0))
-        self.draw_top(st, p)
-        size = 60
-        while p.width(title, size, "title", 1) > 660 and size > 30:
-            size -= 2
-        p.text(39, 124, title, size, None, "title", spacing=1)
-        p.text(40, 172, p.fit(sub, 17, st.W - 80, middle=True), 17)
+    # -- looking for new artwork
 
-    def choice(self, st, id, x, y, w, title, sub, on, cb, default=False):
+    def scan(self):
+        if self.scanning or self.checking:
+            return
+        self.scanning, self.scan_n = True, 0
+        self.set_status("Looking for new artwork...")
+
+        def work():
+            try:
+                found = discover_games()
+                if found:
+                    done = threading.Event()
+                    self.q.put(("games", (found, done)))
+                    done.wait(5)
+                changed = self.load_looks(network=True, force=True)
+                self.q.put(("scan_done", (changed, len(self.missed), len(self.games))))
+            except Exception:
+                self.q.put(("scan_done", ([], 1, 1)))
+        threading.Thread(target=work, daemon=True).start()
+        self.stage.redraw()
+
+    def scan_done(self, changed, missed, n):
+        self.scanning = False
+        self.cfg["scanned"] = time.time() if missed < n else self.cfg.get("scanned", 0)
+        try:
+            save_config(self.cfg)
+        except OSError:
+            pass
+        if missed >= n:
+            t = "Couldn't reach GitHub. Check the internet connection"
+        elif changed:
+            t = "New artwork for " + ", ".join(g.short for g in changed)
+        else:
+            t = f"No new artwork in {n - missed} repositories"
+        self.set_status(t)
+
+    # -- parts of the other pages
+
+    def choice(self, st, id, x, y, w, title, sub, on, cb, default=False, h=60, swatch=None):
         def draw(p, wd, hot, down):
             c = p.pal
-            fill = c["picked"] if on else c["button"]
-            p.rect(x, y, w, 60, looks.mix(fill, "#ffffff", .06) if hot else fill, c["accent"] if on or hot else c["edge"])
-            p.radio(x + 15, y + 21, 18, on, c["head"], c["dim"])
-            p.text(x + 48, y + 21, p.fit(title, 16, w - 62, "bold", True), 16, None, "bold")
-            p.text(x + 48, y + 42, p.fit(sub, 14.5, w - 62, middle=True), 14.5,
-                   looks.mix(c["dim"], c["text"], .5) if on else c["dim"])
-        st.add(id, x, y, w, 60, draw, cb, default=default)
+            p.fill("row", x, y, w, h, looks.mix(c["picked"] if on else c["button"], c["text"], .08 if hot else 0))
+            if on:
+                p.ring("row", x, y, w, h, c["top"])
+            p.radio(x + 16, y + h / 2 - 9, 18, on, c["text"], c["dim"])
+            room = w - 62 - (len(swatch) * 24 + 12 if swatch else 0)
+            p.text(x + 48, y + h / 2 - (10 if sub else 0), p.fit(title, 16.5, room, "bold", True), 16.5, None, "bold")
+            if sub:
+                p.text(x + 48, y + h / 2 + 12, p.fit(sub, 14.5, room, middle=True), 14.5, c["dim"])
+            for i, s in enumerate(swatch or []):
+                p.fill("chip", x + w - 16 - (len(swatch) - i) * 24, y + h / 2 - 10, 20, 20, s)
+        st.add(id, x, y, w, h, draw, cb, default=default, ring="row")
 
     def checkbox(self, st, id, x, y, text, on, cb):
-        w = st_w = ui.font("body", 16 * st.s).getlength(text) / st.s + 34
+        w = ui.font("medium", 16.5 * st.s).getlength(text) / st.s + 36
 
         def draw(p, wd, hot, down):
             c = p.pal
+            p.fill("small", x, y + 11, 24, 24, c["top"] if on else looks.mix(c["button"], c["text"], .1 if hot else 0))
             if on:
-                p.gradient(x, y + 12, 20, 20, looks.mix(c["accent"], "#ffffff", .16), c["accent"])
-                p.tick(x + 3, y + 15, 14, looks.on_colour(c["accent"]), .16)
-            else:
-                p.rect(x, y + 12, 20, 20, looks.mix(c["bg"], c["panel"], .5))
-            p.rect(x, y + 12, 20, 20, None, c["accent"] if on or hot else c["dim"])
-            p.text(x + 32, y + 22, text, 16)
-        st.add(id, x, y, st_w, 44, draw, cb)
+                p.tick(x + 4, y + 15, 16, c["on"], .16)
+            p.text(x + 36, y + 23, text, 16.5, None, "medium")
+        st.add(id, x, y, w, 46, draw, cb)
         return w
 
     # -- settings
 
     def show_settings(self):
-        self.open_page("settings", "look:match")
+        self.open_page("settings", "style:" + self.style)
 
     def draw_settings(self, st, p, g):
-        c, W = p.pal, st.W
-        self.draw_frame(st, p, g, "SETTINGS", "ZoneLauncher " + VERSION)
-        w = (W - 92) / 2
-        p.section(40, 236, w, 412, "Colours")
-        now = self.cfg.get("look") if self.cfg.get("look") in looks.THEMES else None
-        y = 280
-        for key, title, sub in [(None, "Match the game", "Each game in the colours of its own launcher")] + \
-                [(n, n, s) for n, s in (("Lightning", "Electric blue"), ("Rage", "Red"), ("Steel", "Silver"),
-                                        ("Inferno", "Orange"))]:
-            self.choice(st, f"look:{key or 'match'}", 58, y, w - 36, title, sub, key == now,
-                        lambda k=key: self.set_look(k), default=key == now)
-            y += 70
-        x = 52 + w
+        W, H = st.W, st.H
+        p.big(44, 60, "Settings", 54)
+        p.text(46 + p.big_width("Settings", 54) + 20, 66, "ZoneLauncher " + VERSION, 17)
+        self.put_mark(st, p, W - 116, 26, 40)
 
-        def row(y, title, line, sub, id, t, cb, on):
-            p.section(x, y, w, 102, title)
-            bw = p.width(t, 15, "medium") + 32
-            st.button(id, x + w - 18 - bw, y + 40, bw, 44, t, cb, enabled=on, size=15)
-            p.text(x + 18, y + 51, p.fit(line, 18, w - bw - 50, "bold"), 18, None, "bold")
-            p.text(x + 18, y + 76, p.fit(sub, 15, w - bw - 50), 15, c["dim"])
+        # The three styles, each as a little picture of the shelf in it
+        w, h, top = (W - 80 - 24) / 3, 216, 106
+        for i, (key, name, sub) in enumerate(styles.STYLES):
+            self.add_style(st, g, key, name, sub, 40 + i * (w + 12), top, w, h)
 
-        n = len(self.games)
+        y, w = top + h + 12, (W - 92) / 2
+        room = H - y - 128
+        p.section(40, y, w, room, "Colours")
+        now = self.cfg.get("look") if self.cfg.get("look") in styles.THEMES else None
+        opts = [(None, "Match the game", self.facts.get(g.id, {}).get("colours") or styles.PLAIN)] + \
+               [(n, n, c) for n, c in styles.THEMES.items()]
+        n = 5
+        step = (room - 44 - 14) / n
+        for i, (key, title, c) in enumerate(opts):
+            self.choice(st, f"look:{key or 'match'}", 62, y + 44 + i * step, w - 44, title, "", key == now,
+                        lambda k=key: self.set_look(k), h=step - 7, swatch=c[:3])
+        x, k = 52 + w, len(self.games)
         if self.self_update:
-            row(236, "Updates", f"ZoneLauncher {self.self_update[0].lstrip('v')} is out", "It restarts when it's done",
-                "selfup", "Update", self.update_self, not self.busy)
+            up = (f"ZoneLauncher {self.self_update[0].lstrip('v')} is out", "selfup", "Update", self.update_self, not self.busy)
         else:
-            row(236, "Updates", f"{n} games found", "New recomps are added by themselves", "check",
-                "Checking..." if self.checking else "Check now", lambda: (self.check(tell=True), self.stage.redraw()),
-                not self.checking)
-        row(350, "ZoneLauncher in Steam", "In your library" if self.self_in_steam else "Not in your library",
-            "Opens from Big Picture" if WIN else "Opens from Game Mode", "selfsteam",
-            "Refresh artwork" if self.self_in_steam else "Add to Steam", self.steam_self,
-            bool(FROZEN and self.steam_root and not self.busy))
+            up = (f"{k} games found", "check", "Checking..." if self.checking else "Check now",
+                  lambda: (self.check(tell=True), self.stage.redraw()), not (self.checking or self.scanning))
         logs = os.path.join(CACHE_DIR, "logs")
-        row(464, "Install logs", "One for every install", "Send the latest with a bug report", "logs", "Open folder",
-            lambda: (os.makedirs(logs, exist_ok=True), open_path(logs)), True)
-        bw = p.width("BACK TO GAMES", 28, "title", 1) + 90
-        st.button("back", W - 40 - bw, st.H - 108, bw, 56, "BACK TO GAMES", self.show_home, primary=True)
+        rows = [("Games and updates",) + up,
+                ("Artwork", f"Looking in {k} repositories, {min(self.scan_n, k)} done" if self.scanning else
+                 self.ago(self.cfg.get("scanned")), "scan", "Scanning..." if self.scanning else "Scan now",
+                 self.scan, not (self.scanning or self.checking)),
+                ("ZoneLauncher in Steam", "In your library" if self.self_in_steam else "Not in your library", "selfsteam",
+                 "Refresh artwork" if self.self_in_steam else "Add to Steam", self.steam_self,
+                 bool(FROZEN and self.steam_root and not self.busy)),
+                ("Install logs", "Send the latest with a bug report", "logs", "Open folder",
+                 lambda: (os.makedirs(logs, exist_ok=True), open_path(logs)), True)]
+        rh = (room - 24) / 4
+        for i, (title, line, id, t, cb, on) in enumerate(rows):
+            ry = y + i * (rh + 8)
+            c = p.use("box")
+            p.fill("row", x, ry, w, rh, c["bg"])
+            bw = p.width(t, 16, "bold") + 36
+            st.button(id, x + w - 16 - bw, ry + rh / 2 - 22, bw, 44, t, cb, enabled=on)
+            p.text(x + 22, ry + rh / 2 - 12, title, 15, c["head"], "bold")
+            p.text(x + 22, ry + rh / 2 + 12, p.fit(line, 17, w - bw - 60, "medium"), 17, None, "medium")
+        p.use("ground")
+        self.main_button(st, p, "back", "Back to games", self.show_home)
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
+
+    @staticmethod
+    def ago(when):
+        if not when:
+            return "Not looked for yet"
+        m = max(0, time.time() - when) / 60
+        for n, word in ((m / 1440, "day"), (m / 60, "hour"), (m, "minute")):
+            if n >= 1:
+                return f"Looked for {int(n)} {word}{'s' if int(n) != 1 else ''} ago"
+        return "Looked for just now"
+
+    def add_style(self, st, g, key, name, sub, x, y, w, h):
+        from PIL import Image
+        on = key == self.style
+
+        def picture(pw, ph):
+            """The shelf itself, small, in that style."""
+            u, s = self.pals(g, key), pw / 1280
+            big = Image.new("RGB", (pw * 2, ph * 2), u["ground"]["bg"])
+            q = ui.Painter(big, s * 2, u["ground"])
+            q.pals = u
+            shelf.backdrop(q, u, 1280, 800)                 # the top of it: as much as there's room for
+            L = shelf.Layout(1280, 800, 15)
+            shelf.shelves(q, u, L, 1)
+            games = self.ordered()[:15]
+            for i, t in enumerate(games):
+                r = i // L.per
+                if r >= L.rows:
+                    break
+                here = i == L.per + 2
+                bx, by = L.place(i, r, 2 if r == 1 else None)
+                bw, bh = L.w, L.h
+                if here:
+                    bx, by, bw, bh = L.popped(i, r, L.grow)
+                    q.fill("small", bx - 6, by - 6, bw + 12, bh + 12, "#ffffff")
+                im = self.case(t, bw * q.s, bh * q.s, key == "sharp", quick=True)
+                big.paste(im, q.px(bx, by), im)
+            q.use("panel")
+            for i, k in enumerate((.8, .5, .62, .42)):
+                q.fill("button", L.PX + 30, L.TOP + 34 + i * 54, 280 * k, 22 if i else 34, u["panel"]["text"])
+            q.fill("button", L.PX + 30, L.TOP + 270, 288, 64, u["panel"]["top"])
+            return big.resize((pw, ph), Image.LANCZOS)
+
+        def draw(p, wd, hot, down):
+            c = p.use("box")
+            p.fill("row", x, y, w, h, looks.mix(c["bg"], c["text"], .1 if hot else 0))
+            iw, ih = w - 20, h - 72
+            pw, ph = round(iw * p.s), round(ih * p.s)
+            stamp = (key, g.id, pw, ph, tuple(self.colours(g)), tuple(t.id for t in self.ordered()[:15]),
+                     sum(1 for t in self.games if t.id in self.fronts), tuple(t.inst for t in self.games))
+            im = self.kept(("style",) + stamp, lambda: picture(pw, ph))
+            p.within("row" if key != "sharp" else "chip", x + 10, y + 10, iw, ih,
+                     lambda q: q.img.paste(im, q.px(x + 10, y + 10)))
+            p.radio(x + 20, y + h - 41, 20, on, c["text"], c["dim"])
+            p.text(x + 52, y + h - 40, name, 18, None, "bold")
+            p.text(x + 52, y + h - 18, p.fit(sub, 14.5, w - 66), 14.5, c["dim"])
+            if on:
+                p.ring("row", x, y, w, h, c["top"] if looks.contrast(c["top"], p.pals["ground"]["bg"]) > 1.6 else c["text"], 4)
+        st.add("style:" + key, x, y, w, h, draw, lambda: self.set_style(key), default=on, ring="row")
+
+    def set_style(self, key):
+        self.cfg["style"] = key
+        save_config(self.cfg)
+        self.stage.redraw()
 
     def set_look(self, name):
         self.cfg["look"] = name
@@ -2378,11 +2582,10 @@ class App:
             body = len(lines) * 25
         h = 78 + body + 28 + 48 + 26
         x, y = (st.W - w) / 2, max(20, (st.H - h) / 2 - 20)
-        p.rect(x, y, w, h, c["panel"], c["edge"])
-        col = BAD if d["bad"] else c["accent"]
-        p.gradient(x, y, w * .8, 3, col, c["edge"], across=True)
-        p.text(x + 30, y + 42, p.fit(d["title"].upper(), 30, w - 60, "title"), 30, BAD if d["bad"] else None, "title",
-               spacing=.6)
+        c = p.use("box")
+        p.ring("panel", x - 3, y - 3, w + 6, h + 6, c["edge"], 4)
+        p.fill("panel", x, y, w, h, c["bg"])
+        p.big(x + 30, y + 44, p.fit(d["title"], 32, w - 60, "title"), 32, c["bad"] if d["bad"] else None)
         ty = y + 84
         if d["notes"] is not None:
             for i, (kind, ind, l) in enumerate(show):
@@ -2390,15 +2593,15 @@ class App:
                        "bold" if kind == "head" else "body")
             if d["max"]:
                 hh = room * 24
-                p.rect(x + w - 16, ty - 10, 4, hh, c["edge"])
-                p.rect(x + w - 16, ty - 10 + hh * d["up"] / len(lines), 4, hh * room / len(lines), c["accent"])
+                p.fill("chip", x + w - 18, ty - 10, 6, hh, c["button"])
+                p.fill("chip", x + w - 18, ty - 10 + hh * d["up"] / len(lines), 6, hh * room / len(lines), c["text"])
         else:
             p.lines(x + 30, ty, lines, 17, height=25)
         bx, by = x + w - 30, y + h - 26 - 48
         for i, (label, value) in reversed(list(enumerate(d["buttons"]))):
             size = 23 if i == 0 else 16
-            text = label.upper() if i == 0 else label
-            bw = max(110, p.width(text, size, "title" if i == 0 else "medium", 1) + 48)
+            text = label
+            bw = max(110, (p.big_width(text, size) if i == 0 else p.width(text, size, "bold")) + 52)
             bx -= bw
             st.button(f"dlg{len(self.dialogs)}:{i}", bx, by, bw, 48, text, lambda v=value: d["pick"](v),
                       primary=i == 0, size=size, default=i == 0)
@@ -2449,39 +2652,43 @@ class App:
             d = self.dialogs[-1] if self.dialogs else None
             if d and d["max"] and a in ("up", "down"):
                 return self.wheel(-1 if a == "up" else 1)
-            if not d and self.page == "library" and (st.focus or "").startswith("tile:") and self.move_grid(a):
+            if not d and self.page is None and (st.focus or "").startswith("tile:") and self.move_grid(a):
                 return
+            if self.page is None and st.focus in ("main", "manage", "update") and a == "left" and not d:
+                return st.focus_on("tile:" + self.sel.id)
             st.move(a)
         elif a == "a":
             if st.focus:
                 st.show_ring = True
                 st.refresh_states()
+                if not self.dialogs and st.focus == "tile:" + self.sel_id:
+                    return self.main_action(self.sel)[1]() if self.main_action(self.sel)[2] else None
                 st.invoke()
         elif a == "b":
             if self.dialogs:
                 self.dialogs[-1]["cancel"]()
-            elif self.page not in (None, "library"):
+            elif self.page == "adjust":
+                self.open_page("manage", "adjust", self.page_game)
+            elif self.page:
                 self.show_home()
         elif a == "full":
             self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
         elif a in ("scroll-", "scroll+"):
             self.wheel(-1 if a == "scroll-" else 1)
-        elif self.dialogs or self.page not in (None, "library"):
+        elif self.dialogs or self.page:
             return
-        elif a == "y":
-            self.show_view(None if self.page == "library" else "library")
-        elif self.page == "library":
-            if a in ("lb", "rb"):
-                keys = [f[0] for f in self.FILTERS]
-                self.set_filter(keys[(keys.index(self.filter) + (1 if a == "rb" else -1)) % len(keys)])
-            elif a == "x" and self.can_play(self.sel):
-                self.play(self.sel)
         elif a in ("lb", "rb"):
             self.step_game(-1 if a == "lb" else 1)
         elif a == "x":
             self.show_manage()
-        elif a == "start" and self.self_update and not self.busy:
-            self.update_self()
+        elif a == "y":
+            keys = [f[0] for f in self.FILTERS]
+            self.set_filter(keys[(keys.index(self.filter) + 1) % len(keys)])
+        elif a == "start":
+            self.show_settings()
+
+    def show_manage(self):
+        self.open_page("manage", "back")
 
     def wheel(self, d):
         if self.dialogs:
@@ -2493,14 +2700,13 @@ class App:
         elif self.page in ("progress", "finish"):
             self.log_up = max(0, min(max(0, len(self.log_lines) - 8), self.log_up - d * 3))
             self.stage.touch("log")
-        elif self.page == "library" and not self.job_hold():
-            self.grid_up += d                   # the page keeps it within what there is
-            self.stage.redraw()
+        elif self.page == "adjust":
+            self.nudge(zoom=1.06 ** -d)
         elif self.page is None and not self.job_hold():
-            games = self.ordered()
-            i = games.index(self.sel) + d
+            games = self.shown()
+            i = games.index(self.sel) + d if self.sel in games else 0
             if 0 <= i < len(games):
-                self.select(games[i])
+                self.select(games[i], "tile:" + games[i].id)
 
     def job_hold(self):
         """A wheel turn is many small ones: take one game at a time."""
@@ -2537,13 +2743,12 @@ class App:
 
     def show_home(self):
         was = self.page
-        if self.page_game is not None and self.page != "settings":
+        if self.page_game is not None:
             self.sel_id = self.page_game.id
-        self.page, self.page_game = self.view, None
-        if was == "manage":
-            self.page = None
-        self.stage.focus = "manage" if was == "manage" else "tile:" + self.sel_id if self.page == "library" else "main"
-        self.grid_at = None
+        self.page, self.page_game = None, None
+        if self.sel not in self.shown():
+            self.filter = "all"
+        self.stage.focus = "manage" if was == "manage" else "settings" if was == "settings" else "tile:" + self.sel_id
         self.refresh(draw=False)
         self.stage.redraw()
 
@@ -2629,45 +2834,46 @@ class App:
         return False
 
     def draw_install(self, st, p, g):
-        c, W, sel = p.pal, st.W, self.inst
+        W, sel = st.W, self.inst
         update, disc = sel["update"], sel["update"] or sel["disc"]
-        self.draw_frame(st, p, g, ("UPDATE " if update else "INSTALL ") + g.short.upper(),
+        self.draw_frame(st, p, g, ("Update " if update else "Install ") + g.short,
                         "Gets the latest version and rebuilds it. Your saves and settings stay" if update else
                         f"Goes to {home_short(sel['folder'])}")
         w = (W - 92) / 2
-        x2, top, ph = 52 + w, 236, 254 if not update else 122
+        x2, top, ph = 52 + w, self.TOP, 262 if not update else 128
 
         p.section(40, top, w, ph, "Your disc" if disc else "1. Your disc image")
+        c = p.pal
         if disc:
-            p.text(58, top + 62, "Not needed this time", 18, None, "bold")
-            p.lines(58, top + 90, p.wrap("The game's files are already in this install.", 16, w - 36), 16, c["dim"])
+            p.text(62, top + 62, "Not needed this time", 18, None, "bold")
+            p.lines(62, top + 90, p.wrap("The game's files are already in this install.", 16, w - 44), 16, c["dim"])
         else:
             isos, y = sel["isos"], top + 40
             if isos is None:
-                p.text(58, y + 26, "Looking for disc images...", 16, c["dim"])
+                p.text(62, y + 26, "Looking for disc images...", 16, c["dim"])
                 y += 136
             elif not isos:
-                p.lines(58, y + 22, p.wrap("No disc images (.iso) found in your home folder, Downloads, Games or on "
-                                           "other drives.", 16, w - 36), 16, c["dim"])
+                p.lines(62, y + 22, p.wrap("No disc images (.iso) found in your home folder, Downloads, Games or on "
+                                           "other drives.", 16, w - 44), 16, c["dim"])
                 y += 136
             for i, (path, size, score) in enumerate((isos or [])[:2]):
-                self.choice(st, f"iso{i}", 58, y, w - 36, os.path.basename(path),
+                self.choice(st, f"iso{i}", 62, y, w - 44, os.path.basename(path),
                             f"{home_short(os.path.dirname(path))}, {gb(size)}" +
                             (". Looks like the right one" if score else ""), path == sel["iso"],
                             lambda f=path: self.pick(iso=f))
                 y += 68
-            st.button("browse", 58, top + ph - 62, 210, 44, "Browse for a disc image", lambda: self.browse_iso(g))
+            st.button("browse", 62, top + ph - 64, 216, 44, "Browse for a disc image", lambda: self.browse_iso(g))
             if isos and len(isos) > 2:
                 t = f"Show {len(isos) - 2} more"
-                st.button("isomore", 280, top + ph - 62, p.width(t, 16, "medium") + 36, 44, t,
+                st.button("isomore", 288, top + ph - 64, p.width(t, 16, "medium") + 36, 44, t,
                           lambda: (sel.__setitem__("isos", isos[2:] + isos[:2]), st.redraw()))
 
         p.section(x2, top, w, ph, "Installed in" if update else "Where to install it" if disc else "2. Where to install it")
         if update:
-            p.text(x2 + 18, top + 62, p.fit(home_short(g.folder), 18, w - 36, "bold", True), 18, None, "bold")
+            p.text(x2 + 22, top + 62, p.fit(home_short(g.folder), 18, w - 44, "bold", True), 18, None, "bold")
             if g.ver and g.latest:
                 new = g.latest.lstrip("v")
-                p.text(x2 + 18, top + 90, f"Version {g.ver} now, {new} after this" if g.new else
+                p.text(x2 + 22, top + 90, f"Version {g.ver} now, {new} after this" if g.new else
                        f"Version {g.ver}, rebuilt from the latest release", 16, c["dim"])
         else:
             locs, y = list(sel["locs"]), top + 40
@@ -2679,30 +2885,30 @@ class App:
                 rows = [("Your own choice", None, free_space(sel["folder"]) or 0, 0)] + rows[:1]
             for label, base, free, total in rows:
                 label = re.sub(r"\s{2,}", " ", label)
-                self.choice(st, f"loc:{base}", x2 + 18, y, w - 36, label,
+                self.choice(st, f"loc:{base}", x2 + 22, y, w - 44, label,
                             f"{gb(free)} free of {gb(total)}" if total else f"{home_short(sel['folder'])}, {gb(free)} free",
                             base == sel["base"] or (base is None and own),
                             (lambda b=base: self.pick(base=b, folder=os.path.join(b, sel["name"]))) if base else
                             (lambda: None))
                 y += 68
-            st.button("folder", x2 + 18, top + ph - 62, 202, 44, "Choose another folder", lambda: self.browse_folder(g))
+            st.button("folder", x2 + 22, top + ph - 64, 212, 44, "Choose another folder", lambda: self.browse_folder(g))
             if len(locs) > 2 - own:
-                st.button("locmore", x2 + 232, top + ph - 62, 130, 44, "More drives",
+                st.button("locmore", x2 + 244, top + ph - 64, 130, 44, "More drives",
                           lambda: (sel.__setitem__("loc_at", (first + 2) % len(locs) if first + 2 < len(locs) else 0),
                                    st.redraw()))
 
         oy = top + ph + 12
-        p.section(40, oy, W - 80, 92, "When it is done" if disc else "3. When it is done")
-        x = 58
+        p.section(40, oy, W - 80, 98, "When it is done" if disc else "3. When it is done")
+        x = 62
         opts = [("steam", "Add to Steam")] if self.steam_root and not g.in_steam else []
         if WIN:
             opts.append(("desktop", "Desktop shortcut"))
         if not disc:
             opts.append(("delete_iso", "Delete the disc image"))
         for k, t in opts:
-            x += self.checkbox(st, "opt:" + k, x, oy + 40, t, sel[k], lambda k=k: self.pick(**{k: not sel[k]})) + 46
+            x += self.checkbox(st, "opt:" + k, x, oy + 42, t, sel[k], lambda k=k: self.pick(**{k: not sel[k]})) + 46
         if not opts:
-            p.text(58, oy + 60, "It is already in your Steam library, so there is nothing else to do.", 16, c["dim"])
+            p.text(62, oy + 64, "It is already in your Steam library, so there is nothing else to do.", 16, c["dim"])
 
         free, problem = free_space(sel["folder"]), None
         if not disc and not sel["iso"]:
@@ -2711,14 +2917,15 @@ class App:
             problem = "That drive isn't there"
         elif free < sel["need"]:
             problem = f"Not enough space: {gb(free)} free, about {sel['need'] >> 30} GB needed"
-        by = st.H - 108
-        p.text(40, by + 28, problem or f"Needs about {sel['need'] >> 30} GB. You have {gb(free)} free. "
-               f"Takes {'2 to 30' if update else '10 to 30'} minutes.", 16, BAD if problem else c["dim"])
-        t = "UPDATE" if update else "INSTALL"
-        bw = p.width(t, 28, "title", 1) + 90
-        st.button("go", W - 40 - bw, by, bw, 56, t, lambda: self.start_install(g), primary=True, default=True,
-                  enabled=(disc or bool(sel["iso"])) and free is not None)
-        st.button("cancel", W - 40 - bw - 12 - 106, by, 106, 56, "Cancel", self.show_home)
+        c = p.use("ground")
+        by = st.H - 112
+        left = self.main_button(st, p, "go", "Update" if update else "Install", lambda: self.start_install(g),
+                                default=True, enabled=(disc or bool(sel["iso"])) and free is not None)
+        st.button("cancel", left - 122, by, 110, 60, "Cancel", self.show_home)
+        text = problem or (f"Needs about {sel['need'] >> 30} GB. You have {gb(free)} free. "
+                           f"Takes {'2 to 30' if update else '10 to 30'} minutes.")
+        for i, l in enumerate(p.wrap(text, 17, left - 122 - 70, "bold" if problem else "body")):
+            p.text(46, by + 30 + i * 24, l, 17, c["bad"] if problem else None, "bold" if problem else "body")
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
 
     def pick(self, **k):
@@ -2805,43 +3012,42 @@ class App:
             end = len(lines) - self.log_up
             for i, l in enumerate(lines[max(0, end - n):end]):
                 l = l.replace("\t", "    ")[:400]
-                p.text(x, y + 12 + i * 24, p.fit(l, 14, w, "mono", True), 14, looks.mix(p.pal["dim"], p.pal["text"], .35),
+                p.text(x, y + 12 + i * 24, p.fit(l, 14, w, "mono", True), 14, p.pal["text"],
                        "mono")
         st.add("log", x, y, w, h, draw)
 
     def draw_progress(self, st, p, g):
         W, j = st.W, self.job or self.job_done
-        self.draw_frame(st, p, g, f"{j['verb'].upper()} {g.short.upper()}",
-                        "You can go back to the library while this runs")
+        self.draw_frame(st, p, g, f"{j['verb']} {g.short}", "You can go back to your games while this runs")
         show = self.cfg.get("details", True)
 
         def percent(q, wd, hot, down):
-            q.text(W - 40, 148, f"{int(j['pct'])}%", 64, None, "title", "r")
+            q.big(W - 44, 124, f"{int(j['pct'])}%", 72, None, "r")
 
         def bar(q, wd, hot, down):
-            k = q.pal
-            q.rect(40, 244, W - 80, 16, k["panel"], k["edge"])
-            q.gradient(40, 244, (W - 80) * j["pct"] / 100, 16, looks.mix(k["accent"], "#ffffff", .14),
-                       looks.mix(k["accent"], "#000000", .2))
+            c = q.pal
+            q.fill("chip", 40, 214, W - 80, 20, c["button"])
+            n = (W - 80) * j["pct"] / 100
+            q.within("chip", 40, 214, W - 80, 20, lambda t: t.rect(40, 214, n, 20, c["top"]))
             mins, secs = divmod(int(time.time() - j["started"]), 60)
             t = f"{mins}:{secs:02d} so far"
-            q.text(W - 40, 280, t, 15, k["dim"], anchor="r")
-            q.text(40, 280, q.fit(j["last"].strip(), 15, W - 80 - q.width(t, 15) - 40), 15, k["dim"])
+            q.text(W - 46, 254, t, 15.5, None, "medium", "r")
+            q.text(46, 254, q.fit(j["last"].strip(), 15.5, W - 92 - q.width(t, 15.5) - 40), 15.5)
 
-        st.add("percent", W - 190, 108, 150, 76, percent)
-        st.add("bar", 40, 244, W - 80, 50, bar)
-        top, h = 316, st.H - 316 - 128
+        st.add("percent", W - 230, 80, 190, 88, percent)
+        st.add("bar", 40, 212, W - 80, 56, bar)
+        top, h = 282, st.H - 282 - 128
         sw = (W - 92) * 5 / 12 if show else W - 80
         p.section(40, top, sw, h, "Steps")
-        st.add("steps", 58, top + 42, sw - 36, 230, lambda q, wd, hot, down: self.draw_steps(q, 58, top + 42, sw - 36, j))
+        st.add("steps", 62, top + 44, sw - 44, 230, lambda q, wd, hot, down: self.draw_steps(q, 62, top + 44, sw - 44, j))
         if show:
             p.section(52 + sw, top, W - 92 - sw, h, "Details")
-            self.draw_log(st, 70 + sw, top + 42, W - 92 - sw - 36, h - 56)
-        by = st.H - 108
-        st.button("details", 40, by, 132, 56, "Hide details" if show else "Show details", self.toggle_details)
-        bw = p.width("BACK TO GAMES", 28, "title", 1) + 90
-        st.button("home", W - 40 - bw, by, bw, 56, "BACK TO GAMES", self.show_home, primary=True, default=True)
-        st.button("cancel", W - 40 - bw - 12 - 106, by, 106, 56, "Cancel", self.cancel)
+            self.draw_log(st, 74 + sw, top + 44, W - 92 - sw - 44, h - 62)
+        p.use("ground")
+        by = st.H - 112
+        st.button("details", 40, by, 140, 60, "Hide details" if show else "Show details", self.toggle_details)
+        left = self.main_button(st, p, "home", "Back to games", self.show_home, default=True)
+        st.button("cancel", left - 122, by, 110, 60, "Cancel", self.cancel)
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back to games")))
 
     def draw_steps(self, p, x, y, w, j):
@@ -2850,22 +3056,19 @@ class App:
             cy = y + 23 + i * 46
             done, on = i < j["stage"] or j["rc"] == 0, i == j["stage"] and j["rc"] != 0
             failed = on and j["rc"] is not None
+            p.fill("chip", x, cy - 13, 26, 26, c["top"] if done or on and not failed else c["button"])
             if done:
-                p.rect(x, cy - 12, 24, 24, c["accent"])
-                p.tick(x + 4, cy - 8, 16, looks.on_colour(c["accent"]), .16)
+                p.tick(x + 5, cy - 8, 16, c["on"], .16)
             elif failed:
-                p.rect(x, cy - 12, 24, 24, None, BAD, 2)
-                p.cross(x + 3, cy - 9, 18, BAD, .14)
+                p.cross(x + 4, cy - 9, 18, c["bad"], .16)
             elif on:
-                p.rect(x, cy - 12, 24, 24, None, c["head"], 2)
+                p.fill("chip", x + 3, cy - 10, 20, 20, c["bg"])
                 if int(time.time() * 2) % 2:
-                    p.rect(x + 7, cy - 5, 10, 10, c["head"])
-            else:
-                p.rect(x, cy - 12, 24, 24, None, c["edge"])
-            p.text(x + 38, cy, label, 16, c["text"] if done or on else c["dim"], "bold" if on else "body")
+                    p.fill("chip", x + 7, cy - 6, 12, 12, c["top"])
+            p.text(x + 40, cy, label, 17, c["text"] if done or on else c["dim"], "bold" if on else "medium")
             state = "Done" if done else "Stopped" if failed and j["cancel"] else "Failed" if failed else \
                 "In progress" if on else ""
-            p.text(x + w, cy, state, 15, BAD if failed else c["dim"], anchor="r")
+            p.text(x + w, cy, state, 15.5, c["bad"] if failed else c["dim"], anchor="r")
 
     def toggle_details(self):
         self.cfg["details"] = not self.cfg.get("details", True)
@@ -3051,20 +3254,19 @@ class App:
     def draw_finish(self, st, p, g):
         W, j = st.W, self.job_done
         ok, stopped, up = j["ok"], j["cancel"], j["verb"] == "Updating"
-        name = g.short.upper()
         mins = f"{j['took']} minute{'s' if j['took'] != 1 else ''}"
         if ok:
-            title = f"{name} IS READY"
+            title = f"{g.short} is ready"
             sub = f"{'Updated' if up else 'Installed'}{' version ' + g.ver if g.ver else ''} in {mins}"
         elif stopped:
-            title, sub = f"{name} STOPPED", "Nothing is lost: starting again carries on from what's already done"
+            title, sub = f"{g.short} stopped", "Nothing is lost: starting again carries on from what's already done"
         else:
-            title, sub = f"{name} DIDN'T {'UPDATE' if up else 'INSTALL'}", "Something went wrong. The details below say what"
+            title, sub = f"{g.short} didn't {'update' if up else 'install'}", "Something went wrong. The details below say what"
         self.draw_frame(st, p, g, title, sub)
-        top, h, by = 236, st.H - 236 - 128, st.H - 108
+        top, h, by = self.TOP, st.H - self.TOP - 128, st.H - 112
         sw = (W - 92) * 5 / 12
         p.section(40, top, sw, h, "Steps")
-        self.draw_steps(p, 58, top + 42, sw - 36, j)
+        self.draw_steps(p, 62, top + 50, sw - 44, j)
         x, w = 52 + sw, W - 92 - sw
         if ok:
             p.section(x, top, w, h, "What's next")
@@ -3077,32 +3279,27 @@ class App:
                 notes.append("The disc image was deleted, as asked. The game's files are in the install now.")
             if WIN and j["opts"].get("desktop"):
                 notes.append("There's a shortcut to it on the desktop.")
-            notes.append("When there's an update, the game shows Update ready in the library.")
+            notes.append("When there's an update, the game shows Update on the shelf.")
             y = top + 62
             for n in notes:
-                y = p.lines(x + 18, y, p.wrap(n, 17, w - 36), 17, height=25) + 14
+                y = p.lines(x + 22, y, p.wrap(n, 17, w - 44), 17, height=25) + 14
         else:
             p.section(x, top, w, h, "Details")
             y = top + 42
             if j.get("error"):
-                y = p.lines(x + 18, y + 10, p.wrap(j["error"], 16, w - 36, "bold")[:4], 16, None, "bold", 23) + 8
-            self.draw_log(st, x + 18, y, w - 36, top + h - y - 14)
-        if ok:
-            t, cb, on = "PLAY", lambda: self.play(g), True
-        else:
-            t, cb, on = "TRY AGAIN", lambda: self.open_game(g), True
+                y = p.lines(x + 22, y + 10, p.wrap(j["error"], 16, w - 44, "bold")[:4], 16, None, "bold", 23) + 8
+            self.draw_log(st, x + 22, y, w - 44, top + h - y - 14)
+        p.use("ground")
         ls = self.launch_state(g) if ok else None
+        t, cb = ("Play", lambda: self.play(g)) if ok else ("Try again", lambda: self.open_game(g))
         if ls:
-            t, cb, on = ("STARTING" if ls == "busy" else "PLAYING"), (lambda: None), True
-            bw = p.width("STARTING...", 28, "title", 1) + 90
-        else:
-            bw = p.width(t, 28, "title", 1) + 90
-        st.button("go", W - 40 - bw, by, bw, 56, t, cb, enabled=on, primary=True, default=True, working=ls)
-        st.button("home", W - 40 - bw - 12 - 160, by, 160, 56, "Back to games", self.show_home)
+            t, cb = ("Starting" if ls == "busy" else "Playing"), (lambda: None)
+        left = self.main_button(st, p, "go", t, cb, default=True, working=ls)
+        st.button("home", left - 172, by, 160, 60, "Back to games", self.show_home)
         target = g.folder if ok else os.path.join(CACHE_DIR, "logs")
-        st.button("open", 40, by, 170, 56, "Open folder" if ok else "Open log folder", lambda: open_path(target))
+        st.button("open", 40, by, 170, 60, "Open folder" if ok else "Open log folder", lambda: open_path(target))
         if ok and self.steam_root and not g.in_steam:
-            st.button("steam", 222, by, 170, 56, "Add to Steam", lambda: self.steam(g), enabled=not self.busy)
+            st.button("steam", 222, by, 170, 60, "Add to Steam", lambda: self.steam(g), enabled=not self.busy)
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back to games")))
 
     def update_self(self):
@@ -3373,7 +3570,15 @@ class App:
                 elif kind == "refresh":
                     self.refresh()
                 elif kind == "draw":
-                    self.stage.redraw_soon()
+                    self.stage.redraw_soon(30)
+                elif kind == "say":
+                    self.set_status(val)
+                elif kind == "scanned":
+                    self.scan_n += 1
+                    if self.scanning and self.page == "settings":
+                        self.stage.redraw_soon(30)
+                elif kind == "scan_done":
+                    self.scan_done(*val)
                 elif kind == "checked":
                     n = sum(bool(g.new) for g in self.games)
                     self.set_status(f"Checked {len(self.games)} games: " +
@@ -3502,19 +3707,26 @@ def check_window():
         root = tk.Tk(className=APP)
         app = App(root)
         st = app.stage
+        from PIL import Image
+        for g in app.games:             # any picture will do
+            app.fronts[g.id] = (Image.open(asset("zonehammer_banner.png")).convert("RGB").resize((512, 535)), "check")
         app.job_done = {"g": app.sel, "verb": "Installing", "stage": 3, "pct": 40.0, "started": time.time(), "ok": False,
                         "last": "", "rc": 1, "cancel": False, "took": 1, "opts": {}}
+        app.adj = {"pics": [artwork.Pic("docs/banner.jpg", asset("zonehammer_banner.png"), "0" * 40)], "i": 0, "n": 0,
+                   "im": Image.open(asset("zonehammer_banner.png")).convert("RGB"), "frame": (.5, .4, 1.2)}
         for size in ((1280, 800), (1920, 1080), (960, 600), (2560, 1440)):
             st.size = size
             st.s = min(size[0] / 1280, size[1] / 800)
             st.W, st.H = size[0] / st.s, size[1] / st.s
-            for page in (None, "library", "manage", "settings", "progress", "finish"):
-                app.page, app.page_game = page, app.sel
-                st.base_photo = None
-                st.redraw()
-                root.update()
-                if st.base_photo is None or not st.canvas.find_all():
-                    raise RuntimeError(f"{page or 'showcase'} didn't draw at {size}")
+            for style, _, _ in styles.STYLES:
+                app.cfg["style"] = style
+                for page in (None, "manage", "adjust", "settings", "progress", "finish"):
+                    app.page, app.page_game = page, app.sel
+                    st.base_photo = None
+                    st.redraw()
+                    root.update()
+                    if st.base_photo is None or not st.canvas.find_all():
+                        raise RuntimeError(f"{page or 'the shelf'} didn't draw at {size} in {style}")
         app.show_home()
         app.open_game(app.sel)
         root.update()

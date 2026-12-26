@@ -1,49 +1,11 @@
-"""How each game looks in ZoneLauncher: its colours and its artwork.
+"""Reading a game's colours from its own launcher or artwork, and finding the busy part of a picture.
 
-Nothing here has to change for a new recomp:
-
-  colours:  read from the game's own launcher (launcher/theme.h or look.h in its
-            repo). A launcher that still has another game's colours (copied from
-            the last recomp, not restyled yet) gets colours from its banner instead.
-  artwork:  docs/hero.jpg (or .png) if the repo has one: a picture with no writing
-            on it. If not, docs/banner.jpg, without its bottom part (where the
-            title usually is). CROPS has better cuts for some banners.
-  cover:    docs/cover.jpg (or .png) if the repo has one: tall, 2:3, 600x900 or so.
-            If not, the part of the artwork where most is going on. COVERS has
-            better cuts for some banners.
+gameinfo.py has the colours of the games so far; this is for a new recomp that isn't in there
+and has no docs/game.json: launcher/theme.h or look.h in its repo, or its artwork while that
+is still a copy of another game's.
 """
 import colorsys
 import re
-
-# Part of docs/banner to show, as fractions (left, top, right, bottom), and how far
-# down to look when that part is taller than the space for it (0 top, 1 bottom).
-CROPS = {
-    "wet-recomp": ((.52, 0, .98, .74), 0),
-    "conan-recomp": ((.50, .04, .95, .80), 0),
-    "fightnight-recomp": ((.555, 0, 1, .80), .45),
-    "darksector-recomp": ((0, .03, 1, .70), 0),
-    "fracture-recomp": ((0, 0, 1, .735), 0),
-    "splatterhouse-recomp": ((0, 0, 1, .56), 0),
-    "neverdead-recomp": ((0, 0, 1, .70), 0),
-    "stranglehold-recomp": ((0, 0, 1, .56), 0),
-    "eatlead-recomp": ((.10, .351, .90, 1), 0),
-}
-# The cover cut from docs/banner, the same way.
-COVERS = {
-    "wet-recomp": (.531, 0, .890, .804),
-    "conan-recomp": (.479, .038, .865, .899),
-    "fightnight-recomp": (.555, .017, .964, .929),
-    "darksector-recomp": (.094, 0, .356, .70),
-    "fracture-recomp": (.133, 0, .402, .719),
-    "splatterhouse-recomp": (.275, 0, .551, .62),
-    "neverdead-recomp": (.355, 0, .625, .719),
-    "lostplanet2-recomp": (.148, 0, .426, .740),
-    "stranglehold-recomp": (.492, 0, .703, .5625),
-    "eatlead-recomp": (.383, .351, .617, .975),
-}
-DEFAULT_CROP = ((0, 0, 1, .72), 0)
-WHOLE = ((0, 0, 1, 1), .2)
-HAMMER = ((.30, 0, .74, .42), 0)         # of the ZoneHammer artwork, for a repo with no banner
 
 
 # ---------------------------------------------------------------- colours
@@ -102,17 +64,6 @@ def finish(p):
 
 DEFAULT = finish(dict(bg="#0b0c10", panel="#171a20", edge="#343a46", text="#eceef2", dim="#9aa1ad",
                       accent="#1f8fff", head="#8fd3ff", top="#3a9dff", bottom="#0d55a8", on="#ffffff"))
-
-# Settings > Look: one fixed set of colours instead of each game's own.
-THEMES = {
-    "Lightning": DEFAULT,
-    "Rage": finish(dict(bg="#0d0a0b", panel="#1b1516", edge="#4c2226", text="#f0e8e8", dim="#a89a9b",
-                        accent="#d91f26", head="#ff7a7e", top="#d8232a", bottom="#7a0a0f", on="#ffffff")),
-    "Steel": finish(dict(bg="#0d0e10", panel="#1a1c20", edge="#434852", text="#eef0f3", dim="#a0a6b0",
-                         accent="#c9ced8", head="#dfe3ea", top="#e4e8ef", bottom="#9299a6", on="#111318")),
-    "Inferno": finish(dict(bg="#110c09", panel="#201814", edge="#573420", text="#f2e9e2", dim="#ac9c90",
-                           accent="#ff6a13", head="#ffb36b", top="#ff9038", bottom="#c94a04", on="#1a0a00")),
-}
 
 _RGB = r"RGB\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)"
 
@@ -206,49 +157,9 @@ def palette_from_image(im):
 
 # ---------------------------------------------------------------- artwork
 
-def ease(t):
-    t = max(0.0, min(1.0, t))
-    return t * t * (3 - 2 * t)
-
-
 def cut(im, crop):
     (l, t, r, b), _ = crop
     return im.crop((int(l * im.width), int(t * im.height), int(r * im.width), int(b * im.height)))
-
-
-def hero(art, crop, w, h, s, bg, least=.485, lower=0):
-    """The big picture at the top: the art on the right, faded into the background.
-    w x h in pixels, s = pixels per design unit,
-    least = how much of the width the art covers at least,
-    lower = look this much further down tall art."""
-    from PIL import Image, ImageChops
-    a = cut(art, crop)
-    k = max(h / a.height, w * least / a.width)
-    a = a.resize((max(1, round(a.width * k)), max(1, round(a.height * k))), Image.LANCZOS, reducing_gap=2)
-    oy = int((a.height - h) * min(1, crop[1] + lower))
-    a = a.crop((max(0, a.width - w), oy, a.width, oy + h))
-    x = w - a.width
-    start, span = max(x, round(400 * s)), round((320 if a.width > w * .55 else 230) * s)
-    across = Image.new("L", (w, 1))
-    across.putdata([int(255 * ease((i - start) / span)) for i in range(w)])
-    down = Image.new("L", (1, h))
-    down.putdata([int(255 * (1 - ease((i / h - .66) / .34))) for i in range(h)])
-    mask = ImageChops.multiply(across.resize((w, h)), down.resize((w, h)))
-    out = Image.new("RGB", (w, h), bg)
-    full = out.copy()
-    full.paste(a, (x, 0))
-    out.paste(full, (0, 0), mask)
-    return out
-
-
-def tile(art, crop, w, h):
-    """The small picture in the row of games."""
-    from PIL import Image
-    a = cut(art, crop)
-    k = max(w / a.width, h / a.height)
-    a = a.resize((max(w, round(a.width * k)), max(h, round(a.height * k))), Image.LANCZOS, reducing_gap=2)
-    x, y = (a.width - w) // 2, int((a.height - h) * max(.12, crop[1]))
-    return a.crop((x, y, x + w, y + h))
 
 
 def find_cover(im, crop, shape=2 / 3):
@@ -279,67 +190,6 @@ def find_cover(im, crop, shape=2 / 3):
     return (l + at * (r - l), t, l + (at + w) * (r - l), t + h * (b - t))
 
 
-def cover(im, box, w, h):
-    """A tall picture of one game. box: which part of im, as fractions; None is all of it."""
-    from PIL import Image
-    a = cut(im, (box or (0, 0, 1, 1), 0))
-    k = max(w / a.width, h / a.height)
-    a = a.resize((max(w, round(a.width * k)), max(h, round(a.height * k))), Image.LANCZOS, reducing_gap=2)
-    x, y = (a.width - w) // 2, int((a.height - h) * .12)
-    return a.crop((x, y, x + w, y + h))
-
-
-def blurred(im, crop, w, h, bg, dark):
-    """The art out of focus, filling w x h, with this much of the background colour over it."""
-    from PIL import Image, ImageFilter
-    a = cut(im, crop)
-    sw, sh = 160, max(1, round(160 * h / w))
-    k = max(sw / a.width, sh / a.height)
-    a = a.resize((max(sw, round(a.width * k)), max(sh, round(a.height * k))), Image.BILINEAR, reducing_gap=2)
-    x, y = (a.width - sw) // 2, (a.height - sh) // 2
-    a = a.crop((x, y, x + sw, y + sh)).filter(ImageFilter.GaussianBlur(7))
-    return Image.blend(a, Image.new("RGB", a.size, bg), dark).resize((w, h), Image.BICUBIC)
-
-
-def showcase(art, crop, box, w, h, s, bg):
-    """The whole window's picture: the art over the right and middle, whoever is on it
-    (box, the cover's part) clear of the writing on the left, fading into itself."""
-    from PIL import Image, ImageChops
-    out = blurred(art, crop, w, h, bg, .5)
-    a = cut(art, crop)
-    l, _, r, _ = crop[0]
-    who = ((box[0] + box[2]) / 2 - l) / (r - l) if box else .5
-    # A cut that starts well down the picture (a title above it) begins at a head: lower it clear of the tabs.
-    top = round(h * .075) if crop[0][1] > .2 else 0
-    ah = round(h * .86) - top
-    k = max(ah / a.height, w * .74 / a.width)
-    aw = round(a.width * k)
-    x = round(w * .63 - who * aw)
-    x = min(max(x, w - aw), round(w * .30))                  # no gap on the right
-    if x + aw < w:
-        k *= (w - x) / aw
-        aw = w - x
-    a = a.resize((aw, max(ah, round(a.height * k))), Image.LANCZOS, reducing_gap=2)
-    a = a.crop((0, int((a.height - ah) * min(1, crop[1])), aw, int((a.height - ah) * min(1, crop[1])) + ah))
-    if x < 0:
-        a, x = a.crop((-x, 0, aw, ah)), 0
-    a = a.crop((0, 0, min(a.width, w - x), ah))
-    span = max(1, round(w * .27))
-    left = max(x, round(w * .24))
-    across = Image.new("L", (a.width, 1))
-    across.putdata([int(255 * ease((x + i - left) / span)) for i in range(a.width)])
-    down = Image.new("L", (1, ah))
-    down.putdata([int(255 * (1 - ease((i / ah - .60) / .40))) for i in range(ah)])
-    if top:
-        soft = max(1, round(h * .02))
-        for i in range(soft):
-            down.putpixel((0, i), int(255 * ease(i / soft)))
-    out.paste(a, (x, top), ImageChops.multiply(across.resize(a.size), down.resize(a.size)))
-    # Darker at the top (the tabs), the left (the name) and the bottom (the covers).
-    shade = Image.new("L", (1, h))
-    shade.putdata([int(255 * max(.72 * (1 - ease(i / (h * .15))), .97 * ease((i / h - .50) / .30))) for i in range(h)])
-    out.paste(Image.new("RGB", (w, h), bg), (0, 0), shade.resize((w, h)))
-    side = Image.new("L", (w, 1))
-    side.putdata([int(255 * .66 * (1 - ease(i / (w * .52)))) for i in range(w)])
-    out.paste(Image.new("RGB", (w, h), bg), (0, 0), side.resize((w, h)))
-    return out
+def busiest(im, part, shape):
+    """The part of a picture, in this shape (width / height), with the most in it; all in fractions."""
+    return find_cover(im, (part, 0), shape)

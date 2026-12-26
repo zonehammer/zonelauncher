@@ -4,6 +4,7 @@ That gives the same look, fonts and smooth text on Windows and Linux, at any siz
 Everything is laid out in design units: the window is at least 1280 x 800 of them,
 and Stage.s is how many pixels one is.
 """
+import math
 import os
 import time
 import tkinter as tk
@@ -13,7 +14,8 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageTk
 import looks
 
 FACES = {"title": "BarlowCondensed-Bold.ttf", "name": "BarlowCondensed-SemiBold.ttf", "body": "Barlow-Regular.ttf",
-         "medium": "Barlow-Medium.ttf", "bold": "Barlow-SemiBold.ttf", "mono": "RobotoMono.ttf"}
+         "medium": "Barlow-Medium.ttf", "bold": "Barlow-SemiBold.ttf", "mono": "RobotoMono.ttf",
+         "slant": "BarlowCondensed-BoldItalic.ttf"}
 # For file and folder names in writing Barlow doesn't have.
 FALLBACK = [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\malgun.ttf",
             "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
@@ -42,12 +44,111 @@ def font(face, px, text=""):
     return f
 
 
+def rounded(points, radius):
+    """A shape made of straight up, down and across lines, with every corner (in or out) rounded."""
+    out, n = [], len(points)
+    for i, (x, y) in enumerate(points):
+        (ax, ay), (bx, by) = points[i - 1], points[(i + 1) % n]
+        la, lb = math.hypot(ax - x, ay - y), math.hypot(bx - x, by - y)
+        r = min(radius, la / 2, lb / 2)
+        if r <= 0:
+            out.append((x, y))
+            continue
+        ux, uy, vx, vy = (ax - x) / la * r, (ay - y) / la * r, (bx - x) / lb * r, (by - y) / lb * r
+        cx, cy = x + ux + vx, y + uy + vy           # the middle of the corner's circle
+        for k in range(13):
+            t = math.pi / 2 * k / 12
+            out.append((cx - vx * math.cos(t) - ux * math.sin(t), cy - vy * math.cos(t) - uy * math.sin(t)))
+    return out
+
+
+ROUND = {"tray": 34, "panel": 28, "row": 16, "small": 7}         # anything else is round at its ends
+
+
+def outline(kind, x, y, w, h, sharp):
+    """The points of a button, panel, row... in the style that's on."""
+    if not sharp:
+        return rounded([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], min(ROUND.get(kind, 99), h / 2, w / 2))
+    if kind in ("button", "tray"):
+        k = 22 if kind == "tray" else min(12, h * .27)
+        return [(x + k, y), (x + w, y), (x + w - k, y + h), (x, y + h)]
+    if kind in ("panel", "row"):
+        k = min(28 if kind == "panel" else 12, h / 3)
+        a = [(x, y + k), (x + k, y)] if kind == "panel" else [(x, y)]
+        return a + [(x + w, y), (x + w, y + h - k), (x + w - k, y + h), (x, y + h)]
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+
+
+_masks = {}
+
+
 class Painter:
     """Draws on one picture, in design units, offset by (ox, oy)."""
 
     def __init__(self, img, s, pal, ox=0.0, oy=0.0):
         self.img, self.s, self.pal, self.ox, self.oy = img, s, pal, ox, oy
+        self.pals = {}
         self.d = ImageDraw.Draw(img)
+
+    def use(self, name):
+        """Write and add buttons on this part of the window from here on."""
+        self.pal = self.pals[name]
+        return self.pal
+
+    def _mask(self, points, hole=None):
+        """(left, top, mask) in pixels for a shape, with smooth edges. The same shape is only drawn once."""
+        s = self.s
+        pts = [((x - self.ox) * s, (y - self.oy) * s) for x, y in points]
+        x0, y0 = math.floor(min(p[0] for p in pts)), math.floor(min(p[1] for p in pts))
+        w = max(1, math.ceil(max(p[0] for p in pts)) - x0)
+        h = max(1, math.ceil(max(p[1] for p in pts)) - y0)
+        at = lambda ps: tuple((round(x - x0, 2), round(y - y0, 2)) for x, y in ps)
+        inner = hole and at([((x - self.ox) * s, (y - self.oy) * s) for x, y in hole])
+        key = (at(pts), inner)
+        m = _masks.get(key)
+        if m is None:
+            if len(_masks) > 400:
+                _masks.clear()
+            k = 4 if w * h < 400000 else 3
+            big = Image.new("L", (w * k, h * k), 0)
+            d = ImageDraw.Draw(big)
+            d.polygon([(x * k, y * k) for x, y in key[0]], fill=255)
+            if inner:
+                d.polygon([(x * k, y * k) for x, y in inner], fill=0)
+            m = _masks[key] = big.reduce(k)
+        return x0, y0, m
+
+    def poly(self, points, fill, hole=None):
+        x, y, m = self._mask(points, hole)
+        self.img.paste(looks.rgb(fill), (x, y, x + m.width, y + m.height), m)
+
+    def fill(self, kind, x, y, w, h, color):
+        self.poly(outline(kind, x, y, w, h, self.pal.get("sharp")), color)
+
+    def ring(self, kind, x, y, w, h, color, width=2.5):
+        """A line just inside the edge of a button, panel..."""
+        sharp = self.pal.get("sharp")
+        self.poly(outline(kind, x, y, w, h, sharp), color,
+                  outline(kind, x + width, y + width, w - width * 2, h - width * 2, sharp))
+
+    def within(self, kind, x, y, w, h, draw):
+        """draw(painter), showing only inside this shape."""
+        x0, y0, m = self._mask(outline(kind, x, y, w, h, self.pal.get("sharp")))
+        box = (x0, y0, x0 + m.width, y0 + m.height)
+        layer = self.img.crop(box)
+        q = Painter(layer, self.s, self.pal, self.ox + x0 / self.s, self.oy + y0 / self.s)
+        draw(q)
+        self.img.paste(q.img, box, m)
+
+    def big(self, x, y, text, size, color=None, anchor="l"):
+        """A heading, or a main button's words."""
+        if self.pal.get("sharp"):
+            self.text(x, y, text.upper(), size, color, "slant", anchor)
+        else:
+            self.text(x, y, text, size, color, "title", anchor)
+
+    def big_width(self, text, size):
+        return self.width(text.upper(), size, "slant") if self.pal.get("sharp") else self.width(text, size, "title")
 
     def px(self, x, y):
         return round((x - self.ox) * self.s), round((y - self.oy) * self.s)
@@ -157,38 +258,35 @@ class Painter:
                 d.ellipse((n * .28, n * .28, n * .72, n * .72), fill=color)
         self.shape(x, y, size, size, go)
 
-    def pill(self, x, y, label, color, edge):
+    def pill(self, x, y, label):
         """A controller button or key; returns its width."""
-        w = max(22, self.width(label, 13, "bold") + 14)
-        def go(d, k):
-            right, bottom = int(w * k) - 2, int(22 * k) - 2         # whole pixels: Pillow is strict about these
-            d.rounded_rectangle((1, 1, right, bottom), radius=(bottom - 1) // 2, outline=edge,
-                                width=max(1, round(1.1 * k)))
-        self.shape(x, y - 11, w, 22, go)
-        self.text(x + w / 2, y, label, 13, color, "bold", "c")
+        c, w = self.pal, max(26, self.width(label, 14, "bold") + 16)
+        self.fill("chip", x, y - 13, w, 26, c["text"])
+        self.text(x + w / 2, y, label, 14, c["bg"], "bold", "c")
         return w
 
     def section(self, x, y, w, h, title):
-        """A panel like the game launchers': its edge, and the accent fading along the top."""
-        p = self.pal
-        self.rect(x, y, w, h, p["panel"], p["edge"])
-        self.gradient(x, y, w * .72, 2, p["accent"], p["edge"], across=True)
+        """A panel. What's drawn next goes on it, until use("ground")."""
+        c = self.use("box")
+        self.fill("panel", x, y, w, h, c["bg"])
         if title:
-            self.text(x + 18, y + 24, title, 14.5, p["head"], "bold")
+            self.text(x + 22, y + 26, title, 15, c["head"], "bold")
 
 
 class Widget:
-    def __init__(self, id, x, y, w, h, draw, cb=None, enabled=True, default=False, ring=True):
+    def __init__(self, id, x, y, w, h, draw, cb=None, enabled=True, default=False, ring="row", drag=None):
         self.id, self.x, self.y, self.w, self.h = id, x, y, w, h
-        # ring: False, True, or how far down the widget the focus outline goes
+        # ring: the shape of the focus outline, or None. drag(dx, dy): called while it's dragged
         self.draw, self.cb, self.enabled, self.default, self.ring = draw, cb, enabled, default, ring
+        self.drag = drag
+        self.pal = None
         self.item = self.photo = self.drawn = None
 
 
 class Stage:
     """The canvas, what's on it, and the mouse, keyboard and controller focus."""
 
-    PAD = 5          # room around a widget for the focus ring, in design units
+    PAD = 6          # room around a widget for the focus ring, in design units
 
     def __init__(self, root, build, on_focus=None, on_wheel=None, prefer=None):
         self.root, self.build = root, build
@@ -197,6 +295,8 @@ class Stage:
         self.canvas = tk.Canvas(root, bg="#0b0c10", highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self.pal = looks.DEFAULT
+        self.painter = None
+        self.held = None                # where the mouse is, while something is dragged
         self.widgets = []
         self.focus = None
         self.hover = self.pressed = None
@@ -238,7 +338,7 @@ class Stage:
             return
         self.widgets = []
         painter = self.build(self)               # paints the page and fills self.widgets
-        self.pal = painter.pal
+        self.pal = painter.pals["ground"]
         self.base = painter.img
         ids = {w.id: w for w in self.widgets if w.cb and w.enabled}
         if self.focus not in ids:
@@ -253,8 +353,10 @@ class Stage:
         self.base_photo = photo
         self.canvas.configure(bg=self.pal["bg"])
 
-    def new_painter(self, pal):
-        return Painter(Image.new("RGB", self.size, pal["bg"]), self.s, pal)
+    def new_painter(self, pals):
+        p = self.painter = Painter(Image.new("RGB", self.size, pals["ground"]["bg"]), self.s, pals["ground"])
+        p.pals = pals
+        return p
 
     def state(self, w):
         return (self.hover == w.id and w.enabled and w.cb is not None,
@@ -266,10 +368,12 @@ class Stage:
         x1 = min(self.size[0], int((w.x + w.w + pad) * s) + 1)
         y1 = min(self.size[1], int((w.y + w.h + pad) * s) + 1)
         img = self.base.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
-        p = Painter(img, s, self.pal, x0 / s, y0 / s)
+        p = Painter(img, s, w.pal or self.pal, x0 / s, y0 / s)
+        p.pals = self.painter.pals
         w.draw(p, w, state[0], state[1])
         if state[2] and w.ring:
-            p.rect(w.x - 4, w.y - 4, w.w + 8, (w.ring if w.ring > 1 else w.h) + 8, None, "#ffffff", 2)
+            p.pal = w.pal or self.pal
+            p.ring(w.ring, w.x - 5, w.y - 5, w.w + 10, w.h + 10, p.pal["text"])
         return img, x0, y0
 
     def paint(self, w):
@@ -294,7 +398,7 @@ class Stage:
 
     def flatten(self, painter, dark=.42):
         """Under a dialog: what's there becomes a dim picture that can't be pressed."""
-        self.pal, self.base = painter.pal, painter.img
+        self.base = painter.img
         for w in self.widgets:
             img, x, y = self.picture(w, (False, False, False))
             painter.img.paste(img, (x, y))
@@ -306,66 +410,52 @@ class Stage:
 
     def add(self, *a, **k):
         w = Widget(*a, **k)
+        w.pal = self.painter.pal
         self.widgets.append(w)
         return w
 
     def button(self, id, x, y, w, h, text, cb, enabled=True, primary=False, accent=False, size=None, default=False,
-               working=None):
-        """working: "busy" (moving bar and dots: something is starting) or "on" (still bar: it's running)."""
-        size = size or (28 if primary else 16)
+               working=None, flat=False):
+        """working: "busy" (moving bar and dots: something is starting) or "on" (still bar: it's running).
+        flat: only its words, until it's pointed at."""
+        size = size or (29 if primary else 16)
+
+        def label(p, color, dy=0, dots=""):
+            if primary:
+                tw = p.big_width(text + ("..." if dots is None or working == "busy" else ""), size)
+                p.big(x + w / 2 - tw / 2, y + h / 2 + dy, text + dots, size, color)
+            else:
+                p.text(x + w / 2, y + h / 2 + dy, text, size, color, "bold", "c")
 
         def draw(p, wd, hot, down):
             c = p.pal
             if working:
                 # Still focusable, so the controller stays put, but pressing it does nothing.
-                a, b = (looks.mix(c["top"], c["panel"], .55), looks.mix(c["bottom"], c["panel"], .55))
-                p.gradient(x, y, w, h, a, b)
-                p.rect(x, y, w, h, None, b)
-                bar = 4
-                p.rect(x, y + h - bar, w, bar, looks.mix(c["panel"], "#000000", .3))
-                if working == "busy":
-                    t = time.time()
-                    seg = w * .34
-                    pos = ((t * .9) % 1.0) * (w + seg) - seg          # sweeps left to right, then again
-                    x0, x1 = max(x, x + pos), min(x + w, x + pos + seg)
-                    if x1 > x0:
-                        p.rect(x0, y + h - bar, x1 - x0, bar, c["top"])
-                    dots = int(t * 3) % 4
-                    face, sp = ("title", 1) if primary else ("medium", 0)
-                    tw, dw = p.width(text, size, face, sp), p.width("...", size, face, sp)
-                    tx = x + w / 2 - (tw + dw) / 2
-                    p.text(tx, y + h / 2, text, size, c["on"], face, "l", sp)
-                    if dots:
-                        p.text(tx + tw + sp, y + h / 2, "." * dots, size, c["on"], face, "l", sp)
-                else:
-                    p.rect(x, y + h - bar, w, bar, c["top"])
-                    p.text(x + w / 2, y + h / 2, text, size, c["on"], "title" if primary else "medium", "c",
-                           1 if primary else 0)
-                return
-            if not enabled:
-                p.rect(x, y, w, h, c["panel"], c["edge"])
-                p.text(x + w / 2, y + h / 2, text, size, looks.mix(c["dim"], c["panel"], .42),
-                       "title" if primary else "medium", "c", 1 if primary else 0)
-                return
-            if primary:
-                a, b = c["top"], c["bottom"]
-                if hot:
-                    a, b = looks.mix(a, "#ffffff", .14), looks.mix(b, "#ffffff", .10)
-                if down:
-                    a, b = b, looks.mix(b, "#000000", .25)
-                p.gradient(x, y, w, h, a, b)
-                p.rect(x, y, w, h, None, looks.mix(b, "#ffffff", .5) if hot else b)
-                p.text(x + w / 2, y + h / 2 + (1 if down else 0), text, size, c["on"], "title", "c", 1)
-            else:
-                fill = c["button"]
-                if hot:
-                    fill = looks.mix(fill, "#ffffff", .08)
-                if down:
-                    fill = looks.mix(c["button"], c["accent"], .25)
-                p.rect(x, y, w, h, fill, c["accent"] if hot or accent else c["edge"])
-                p.text(x + w / 2, y + h / 2 + (1 if down else 0), text, size, None, "medium", "c")
+                back = looks.mix(c["top"], c["bg"], .3)
 
-        return self.add(id, x, y, w, h, draw, cb, enabled, default)
+                def go(q):
+                    q.rect(x, y, w, h, back)
+                    if working == "busy":
+                        seg = w * .34
+                        q.rect(x + ((time.time() * .9) % 1.0) * (w + seg) - seg, y, seg, h, c["top"])
+                    else:
+                        q.rect(x, y + h - 6, w, 6, c["top"])
+                p.within("button", x, y, w, h, go)
+                label(p, c["on"], 0, "." * (int(time.time() * 3) % 4) if working == "busy" else "")
+            elif not enabled:
+                if not flat:
+                    p.fill("button", x, y, w, h, looks.mix(c["button"], c["bg"], .45))
+                label(p, looks.mix(c["text"], c["bg"], .42))
+            elif primary or accent:
+                fill = looks.mix(c["top"], c["on"], .2 if down else .1 if hot else 0)
+                p.fill("button", x, y, w, h, fill)
+                label(p, c["on"], 1 if down else 0)
+            else:
+                if hot or down or not flat:
+                    p.fill("button", x, y, w, h, looks.mix(c["button"], c["text"], .24 if down else .12 if hot and not flat else 0))
+                label(p, c["text"], 1 if down else 0)
+
+        return self.add(id, x, y, w, h, draw, cb, enabled, default, "button")
 
     # -- mouse
 
@@ -383,6 +473,13 @@ class Stage:
             self.refresh_states()
 
     def motion(self, e):
+        if self.held:
+            w = self.get(self.pressed)
+            if w and w.drag:
+                dx, dy = (e.x - self.held[0]) / self.s, (e.y - self.held[1]) / self.s
+                self.held = (e.x, e.y)
+                w.drag(dx, dy)
+            return
         if self.show_ring:
             self.show_ring = False
             self.refresh_states()
@@ -394,10 +491,12 @@ class Stage:
         self.pressed = self.hit(e)
         if self.pressed:
             self.focus = self.pressed
+            w = self.get(self.pressed)
+            self.held = (e.x, e.y) if w.drag else None
         self.refresh_states()
 
     def release(self, e):
-        id, self.pressed = self.pressed, None
+        id, self.pressed, self.held = self.pressed, None, None
         self.refresh_states()
         if id and self.hit(e) == id:
             self.invoke(id)
