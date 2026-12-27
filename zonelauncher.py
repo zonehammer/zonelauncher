@@ -2590,7 +2590,7 @@ class App:
             stamp = (key, g.id, pw, ph, tuple(self.colours(g)), tuple(t.id for t in self.ordered()[:15]),
                      sum(1 for t in self.games if t.id in self.fronts), tuple(t.inst for t in self.games))
             im = self.kept(("style",) + stamp, lambda: picture(pw, ph))
-            p.within("row" if key != "sharp" else "chip", x + 10, y + 10, iw, ih,
+            p.within("row", x + 10, y + 10, iw, ih,
                      lambda q: q.img.paste(im, q.px(x + 10, y + 10)))
             p.radio(x + 20, y + h - 41, 20, on, c["text"], c["dim"])
             p.text(x + 52, y + h - 40, name, 18, c["text"], "bold")
