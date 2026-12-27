@@ -15,7 +15,7 @@ runs that game's own installer, so nothing in the game repos has to change:
 "Add to Steam" adds the game with its own artwork (and Proton forced on Linux).
 ZoneLauncher updates itself from its own GitHub releases, and works with a
 controller (D-pad/stick to move, A to choose, B to go back, LB/RB to switch game).
-shelf.py has the shelf and its cases, styles.py the three styles, gameinfo.py the facts and colours of
+shelf.py has the shelf and its cases, styles.py the styles, gameinfo.py the facts and colours of
 each game, artwork.py the pictures from the repos, looks.py colours for a new recomp, ui.py the drawing.
 """
 import json
@@ -2489,8 +2489,9 @@ class App:
         p.text(46 + p.big_width("Settings", 54) + 20, 56, "ZoneLauncher " + VERSION, 17)
         self.put_mark(st, p, W - 116, 24, 40)
 
-        # The three styles, each as a little picture of the shelf in it
-        w, h, top = (W - 80 - 24) / 3, 200, 92
+        # The styles, each as a little picture of the shelf in it
+        n = len(styles.STYLES)
+        w, h, top = (W - 80 - 12 * (n - 1)) / n, 200, 92
         for i, (key, name, sub) in enumerate(styles.STYLES):
             self.add_style(st, g, key, name, sub, 40 + i * (w + 12), top, w, h)
 

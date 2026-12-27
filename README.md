@@ -17,7 +17,7 @@
 
 - **A shelf of your games**, each one a PC DVD case. The one you pick pops up, with when
   it came out, on what, and who made it beside it.
-- **Three styles**: Vivid, Bold and Sharp, in the picked game's own colours.
+- **Four styles**: Vivid, Bold, Sharp and Dark, in the picked game's own colours.
 - **New recomps add themselves**, and the shelf grows to fit them.
 - **New artwork is found by itself** in the games' repositories, and framed to fit the case.
 - **Made for a controller** as well as a mouse, from Game Mode to a desktop.
@@ -49,6 +49,15 @@
   </tr>
 </table>
 
+### Dark
+
+<table>
+  <tr>
+    <td width="50%"><img src="art/styles/dark-wet.jpg" alt="The Dark style, with WET" width="100%"></td>
+    <td width="50%"><img src="art/styles/dark-darksector.jpg" alt="The Dark style, with Dark Sector" width="100%"></td>
+  </tr>
+</table>
+
 ### Managing a game, its picture, and Settings
 
 <table>
@@ -58,7 +67,7 @@
   </tr>
 </table>
 
-<p align="center"><img src="art/styles/settings.jpg" alt="Settings: the three styles, colours, updates, artwork, Steam and logs" width="75%"></p>
+<p align="center"><img src="art/styles/settings.jpg" alt="Settings: the four styles, colours, updates, artwork, Steam and logs" width="75%"></p>
 
 ## How it works
 
@@ -158,7 +167,7 @@ What you can do with a game:
 - **Manage > Adjust picture**: move or zoom the picture on the case with the buttons, the mouse or the
   right stick, or use another picture from the game's repository. It's never stretched. **Let
   ZoneLauncher choose** goes back.
-- **Settings**: the style (Vivid, Bold or Sharp), the colours (match the game, or always Lightning,
+- **Settings**: the style (Vivid, Bold, Sharp or Dark), the colours (match the game, or always Lightning,
   Rage, Steel or Inferno), check for updates, scan for new artwork, add ZoneLauncher itself to Steam,
   install logs.
 - **Update ZoneLauncher**: when there's a newer ZoneLauncher, a button at the

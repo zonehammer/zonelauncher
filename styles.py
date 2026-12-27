@@ -1,8 +1,9 @@
-"""The three styles (Settings > Style) and the colours each one makes of a game's own.
+"""The styles (Settings > Style) and the colours each one makes of a game's own.
 
   vivid:  the whole window in the game's main colour, what's picked in its deep one
   bold:   a deep window with bright shelves, what's picked in the bright colour
   sharp:  vivid's colours with hard angles: slanted shelves and buttons, cut corners, stripes
+  dark:   deep shades of the game's colours, with the bright one for the buttons
 
 focus, focus_ink and ring are the marker for where you are: it turns white, with a line round it.
 
@@ -14,9 +15,10 @@ import colorsys
 
 from looks import contrast, hexc, mix, rgb
 
-STYLES = [("vivid", "Vivid", "The whole window in the game's colour"),
-          ("bold", "Bold", "Bright shelves, and the picked game glows"),
-          ("sharp", "Sharp", "Strong colours with hard angles")]
+STYLES = [("vivid", "Vivid", "All in the game's colour"),
+          ("bold", "Bold", "Bright shelves, glowing pick"),
+          ("sharp", "Sharp", "Strong colours, hard angles"),
+          ("dark", "Dark", "Deep shades, easy on the eyes")]
 DARK, WHITE = "#170f1c", "#ffffff"
 
 # Settings > Colours: the same ones for every game.
@@ -64,6 +66,14 @@ def paint(style, colours):
         u = dict(ground=_palette(deep, WHITE, buttons, sharp), tray=_palette(main, ink_on(main), buttons, sharp),
                  panel=_palette(glow, ink_on(glow) if contrast(WHITE, glow) >= 4.5 else DARK, buttons[1:], sharp),
                  tag=(WHITE, "#15171b"))
+        u["box"] = u["tray"]
+        return u
+    if style == "dark":
+        # What's picked keeps the game's colour: nothing goes black behind it.
+        pick = deep if ink_on(main) == DARK else mix(deep, main, .3)
+        ground, tray = mix(deep, "#07070b", .74), mix(deep, "#0b0b11", .46)
+        u = dict(ground=_palette(ground, WHITE, buttons, sharp), tray=_palette(tray, WHITE, buttons, sharp),
+                 panel=_palette(pick, WHITE, buttons, sharp), tag=(hot, "#15171b"))
         u["box"] = u["tray"]
         return u
     ink = ink_on(main)
