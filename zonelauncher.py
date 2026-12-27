@@ -109,15 +109,19 @@ def spawn(cmd, **kw):
     return subprocess.Popen(cmd, **kw)
 
 
+# Who is asking, and where to find out more: Wikidata wants both.
+AGENT = f"{APP}/{VERSION} (https://github.com/{OWNER}/{SELF_REPO})"
+
+
 def fetch(url, timeout=30):
-    req = urllib.request.Request(url, headers={"User-Agent": APP + "/" + VERSION})
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
 
 def download(url, path, progress=None):
     """Download to path (through a .part file); progress(done_bytes, total_bytes)."""
-    req = urllib.request.Request(url, headers={"User-Agent": APP + "/" + VERSION})
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
     part = path + ".part"
     with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
@@ -370,7 +374,7 @@ def game_file(info, repo_dir, names, network=True, days=3):
         p = os.path.join(cache, n.replace("/", "-"))
         gone = p + ".none"
         mark = p if os.path.isfile(p) else gone if os.path.exists(gone) else None
-        fresh = mark and time.time() - os.path.getmtime(mark) < (3600 if mark == gone else days * 86400)
+        fresh = mark and time.time() - os.path.getmtime(mark) < (min(3600, days * 86400) if mark == gone else days * 86400)
         if network and not fresh:
             try:
                 data = fetch(f"https://raw.githubusercontent.com/{OWNER}/{info['repo']}/"
@@ -1589,11 +1593,15 @@ class App:
 
             def one(g):
                 info = g.info
-                if network and (force or artwork.due(CACHE_DIR, info)):
+                news = network and (force or artwork.due(CACHE_DIR, info))      # a push, or Scan now
+                if news:
                     if artwork.sync(CACHE_DIR, OWNER, info, fetch) is None:
                         missed.append(g)
                     self.q.put(("scanned", g.id))
-                facts = gameinfo.about(info["repo"], game_file(info, g.repo_dir, ("docs/game.json",), network))
+                own = game_file(info, g.repo_dir, ("docs/game.json",), network, 0 if news else 3)
+                facts, old_facts = gameinfo.about(info["repo"], own), self.facts.get(g.id)
+                gameinfo.fill_in(facts, g.short, os.path.join(CACHE_DIR, "looks", info["repo"], "facts.json"),
+                                 fetch if network else None, force)
                 before = self.fronts.get(g.id)
                 front = self.make_front(g, network)
                 if front:
@@ -1601,6 +1609,8 @@ class App:
                 if "colours" not in facts:
                     facts["colours"] = self.own_colours(g, front, network)
                 self.facts[g.id] = facts
+                if old_facts != facts:
+                    self.q.put(("draw", None))
                 if front and (before is None or before[1] != front[1]):
                     if before is not None:
                         changed.append(g)
@@ -2188,7 +2198,7 @@ class App:
         sy = by - 15 - len(say) * 23
         p.lines(x, sy + 12, say, 17, height=23)
 
-        rows = [("Released in the US", facts.get("released")), ("Released for", facts.get("platforms")),
+        rows = [("Released in the US" if facts.get("us", True) else "First released", facts.get("released")), ("Released for", facts.get("platforms")),
                 ("Made by", facts.get("developer")), ("Published by", facts.get("publisher")), ("Type", facts.get("type"))]
         rows = [r for r in rows if r[1]]
         chips = []                      # the consoles, on as many lines as they need

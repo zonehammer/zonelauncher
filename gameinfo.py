@@ -1,6 +1,7 @@
 """What ZoneLauncher knows about each game: its colours and the facts beside the shelf.
 
-A new recomp doesn't have to be added here. Put docs/game.json in its repo instead:
+A new recomp doesn't have to be added here: what isn't known is looked up online (lookup.py), by
+the game's name. docs/game.json in its repo says otherwise, if that's missing or wrong:
 
   {"released": "25 March 2008", "platforms": ["PlayStation 3", "Xbox 360"], "developer": "...",
    "publisher": "...", "type": "Hack and slash", "colours": ["#cc0d1d", "#560616", "#ffd23f"]}
@@ -9,6 +10,10 @@ All of it is optional. colours are the main one, a deep one and a bright one; wi
 them they're made from the game's own launcher or its artwork. Dates are the US release.
 """
 import json
+import os
+import time
+
+import lookup
 
 
 def _g(colours, band, ink, released, platforms, developer, publisher, kind):
@@ -77,3 +82,36 @@ def about(repo, path=None):
         except (OSError, ValueError, AttributeError):
             pass
     return out
+
+
+FACTS = ("released", "platforms", "developer", "publisher", "type")
+
+
+def fill_in(facts, name, cache, fetch=None, now=False):
+    """Add what's missing from what was found online. cache: the file that's kept in.
+    fetch: None to only use that. It asks again after 30 days, or a day if it found nothing (now: straight away)."""
+    if all(facts.get(k) for k in FACTS):
+        return facts
+    try:
+        with open(cache, encoding="utf-8") as f:
+            kept = json.load(f)
+        if kept["name"] != name:
+            kept = None
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = None
+    found = (kept or {}).get("facts")
+    old = time.time() - (kept or {}).get("when", 0)
+    if fetch and (old > (30 if found else 1) * 86400 or now and not found):
+        try:
+            found = lookup.look_up(name, fetch) or found
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            with open(cache, "w", encoding="utf-8") as f:
+                json.dump({"name": name, "when": time.time(), "facts": found}, f)
+        except Exception:                   # offline, or an answer it doesn't understand: next time
+            pass
+    for k in FACTS:
+        if not facts.get(k) and (found or {}).get(k):
+            facts[k] = found[k]
+            if k == "released":
+                facts["us"] = bool(found.get("us"))
+    return facts

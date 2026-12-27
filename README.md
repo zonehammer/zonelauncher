@@ -18,7 +18,7 @@
 - **A shelf of your games**, PC DVD cases standing side on and slightly turned. The one you pick
   comes out and turns to show its cover, with when it came out, on what, and who made it beside it.
 - **Four styles**: Vivid, Bold, Sharp and Dark, in the picked game's own colours.
-- **New recomps add themselves**, and the shelf grows to fit them.
+- **New recomps add themselves**, facts and all, and the shelf grows to fit them.
 - **New artwork is found by itself** in the games' repositories, and framed to fit the case.
 - **Made for a controller** as well as a mouse, from Game Mode to a desktop.
 - **Steam in one press**, with box art, logo and icon.
@@ -229,7 +229,9 @@ Everything else is optional, and comes from the repo too, with nothing to change
   poster, box, key art or capsule in its name. For the case it takes `docs/cover.*` first, then `docs/hero.*`,
   the launcher's banner, and `docs/banner.*`. ZoneLauncher looks again after every push to the repo, and
   **Scan now** looks straight away. The best one has no writing on it and the character clear to see.
-- **Facts and colours**: `docs/game.json`. Leave out what you don't have:
+- **Facts**: when it came out, on what, who made it and its type are looked up on
+  [Wikidata](https://www.wikidata.org) by the game's name. If there's no sure match they're left out.
+- **`docs/game.json`** is for anything that's missing or wrong, and for the colours. Leave out the rest:
 
   ```json
   {"released": "25 March 2008", "platforms": ["PlayStation 3", "Xbox 360"],
