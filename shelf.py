@@ -16,7 +16,7 @@ class Layout:
         self.X0, self.P1, self.TOP, self.BOT = 40, W - 40, 72, H - 56
         self.PX = self.P1 - 348
         self.X1 = self.PX - 32
-        for rows, pad, label, side, need, gap in ((3, 15, 0, 32, 5, .18), (4, 10, 22, 26, 8, .19)):
+        for rows, pad, label, side, need, gap in ((3, 13, 0, 32, 5, .18), (4, 8, 20, 26, 8, .19)):
             self.rows, self.label = rows, label
             self.th = (self.BOT - self.TOP - 16 * (rows - 1)) / rows
             room = self.X1 - self.X0 - 2 * side
@@ -46,7 +46,7 @@ class Layout:
         x, y = self.place(i, row)
         w, h = self.w * grow, self.h * grow
         return (min(self.X1 - 2 - w, max(self.X0 + 2, x - (w - self.w) / 2)),
-                min(self.BOT + 10 - h, max(self.TOP - 10, y - (h - self.h) / 2)), w, h)
+                min(self.BOT + 3 - h, max(self.TOP - 10, y - (h - self.h) / 2)), w, h)
 
     def flow(self, row, sharp):
         """One shape: the picked game's shelf running into the panel beside it."""

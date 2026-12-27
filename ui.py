@@ -1,7 +1,7 @@
 """ZoneLauncher's drawing: the whole window is drawn with Pillow and shown on one Tk canvas.
 
 That gives the same look, fonts and smooth text on Windows and Linux, at any size.
-Everything is laid out in design units: the window is at least 1280 x 800 of them,
+Everything is laid out in design units: the window is at least 1280 x 720 of them,
 and Stage.s is how many pixels one is.
 """
 import math
@@ -24,6 +24,7 @@ FALLBACK = [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\msyh.ttc", r"C:\
             "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf"]
 ASSETS = "assets"
+WIDE, HIGH = 1280, 720         # the smallest window everything is laid out for: a 720p screen exactly
 _fonts = {}
 
 
@@ -279,6 +280,9 @@ class Widget:
         # ring: the shape of the focus outline, or None. drag(dx, dy): called while it's dragged
         self.draw, self.cb, self.enabled, self.default, self.ring = draw, cb, enabled, default, ring
         self.drag = drag
+        self.focused = False            # is it where the keyboard or controller is? (set just before drawing)
+        self.pad = None                 # room it needs around it for drawing, if any
+        self.label = ""                 # what pressing it does, for the line at the bottom
         self.pal = None
         self.item = self.photo = self.drawn = None
 
@@ -286,7 +290,7 @@ class Widget:
 class Stage:
     """The canvas, what's on it, and the mouse, keyboard and controller focus."""
 
-    PAD = 6          # room around a widget for the focus ring, in design units
+    PAD = 8          # room around a widget for the focus ring, in design units
 
     def __init__(self, root, build, on_focus=None, on_wheel=None, prefer=None):
         self.root, self.build = root, build
@@ -300,9 +304,10 @@ class Stage:
         self.widgets = []
         self.focus = None
         self.hover = self.pressed = None
-        self.show_ring = False          # after a key or controller press, until the mouse moves
+        self.show_ring = True           # the marker shows, until the mouse moves
+        self.mouse = None
         self.base = self.base_photo = self.base_item = None
-        self.s, self.W, self.H = 1.0, 1280.0, 800.0
+        self.s, self.W, self.H = 1.0, 1280.0, 720.0
         self.size = (0, 0)
         self.pending = None
         c = self.canvas
@@ -321,7 +326,7 @@ class Stage:
         if (e.width, e.height) == self.size:
             return
         self.size = (e.width, e.height)
-        self.s = max(.4, min(e.width / 1280, e.height / 800))
+        self.s = max(.4, min(e.width / WIDE, e.height / HIGH))
         self.W, self.H = e.width / self.s, e.height / self.s
         self.redraw_soon(60 if self.base else 0)
 
@@ -340,7 +345,7 @@ class Stage:
         painter = self.build(self)               # paints the page and fills self.widgets
         self.pal = painter.pals["ground"]
         self.base = painter.img
-        ids = {w.id: w for w in self.widgets if w.cb and w.enabled}
+        ids = {w.id: w for w in self.widgets if w.cb and w.enabled and not w.drag}
         if self.focus not in ids:
             self.focus = next((i for i, w in ids.items() if w.default), next(iter(ids), None))
         photo = ImageTk.PhotoImage(self.base)
@@ -363,7 +368,9 @@ class Stage:
                 self.pressed == w.id, self.show_ring and self.focus == w.id and w.enabled)
 
     def picture(self, w, state):
-        pad, s = self.PAD, self.s
+        # Only the one you're on needs room for its outline, so it never cuts into its neighbours.
+        pad, s = (self.PAD if state[2] else 1) if w.pad is None else w.pad, self.s
+        w.focused = state[2]
         x0, y0 = max(0, int((w.x - pad) * s)), max(0, int((w.y - pad) * s))
         x1 = min(self.size[0], int((w.x + w.w + pad) * s) + 1)
         y1 = min(self.size[1], int((w.y + w.h + pad) * s) + 1)
@@ -373,7 +380,7 @@ class Stage:
         w.draw(p, w, state[0], state[1])
         if state[2] and w.ring:
             p.pal = w.pal or self.pal
-            p.ring(w.ring, w.x - 5, w.y - 5, w.w + 10, w.h + 10, p.pal["text"])
+            p.ring(w.ring, w.x - 7, w.y - 7, w.w + 14, w.h + 14, p.pal["ring"], 3.5)
         return img, x0, y0
 
     def paint(self, w):
@@ -384,11 +391,16 @@ class Stage:
             w.item = self.canvas.create_image(x, y, image=w.photo, anchor="nw")
         else:
             self.canvas.itemconfigure(w.item, image=w.photo)
+            self.canvas.coords(w.item, x, y)
+        if w.focused:
+            self.canvas.tag_raise(w.item)
 
     def refresh_states(self):
-        for w in self.widgets:
-            if w.cb and w.drawn != self.state(w):
-                self.paint(w)
+        todo = [w for w in self.widgets if w.cb and w.drawn != self.state(w)]
+        for w in sorted(todo, key=lambda w: self.state(w)[2]):       # the one you're on last, on top
+            self.paint(w)
+        if todo:
+            self.touch("foot")          # says what A does here
 
     def touch(self, *ids):
         """Draw these again (a progress bar that moved)."""
@@ -446,6 +458,9 @@ class Stage:
                 if not flat:
                     p.fill("button", x, y, w, h, looks.mix(c["button"], c["bg"], .45))
                 label(p, looks.mix(c["text"], c["bg"], .42))
+            elif wd.focused:
+                p.fill("button", x, y, w, h, looks.mix(c["focus"], c["focus_ink"], .15 if down else 0))
+                label(p, c["focus_ink"], 1 if down else 0)
             elif primary or accent:
                 fill = looks.mix(c["top"], c["on"], .2 if down else .1 if hot else 0)
                 p.fill("button", x, y, w, h, fill)
@@ -455,7 +470,9 @@ class Stage:
                     p.fill("button", x, y, w, h, looks.mix(c["button"], c["text"], .24 if down else .12 if hot and not flat else 0))
                 label(p, c["text"], 1 if down else 0)
 
-        return self.add(id, x, y, w, h, draw, cb, enabled, default, "button")
+        b = self.add(id, x, y, w, h, draw, cb, enabled, default, "button")
+        b.label = text
+        return b
 
     # -- mouse
 
@@ -481,12 +498,27 @@ class Stage:
                 w.drag(dx, dy)
             return
         if self.show_ring:
-            self.show_ring = False
-            self.refresh_states()
+            # A window that's redrawn under a still mouse isn't the mouse being used.
+            if self.mouse is None or abs(e.x - self.mouse[0]) + abs(e.y - self.mouse[1]) < 6:
+                self.mouse = self.mouse or (e.x, e.y)
+                return
+            self.keys_used(False)
+        self.mouse = (e.x, e.y)
         self.set_hover(self.hit(e))
 
+    def keys_used(self, on):
+        """Moving with the keyboard or controller shows the marker; the mouse shows what it points at instead."""
+        if on:
+            self.hover = None
+        if self.show_ring != on:
+            self.show_ring = on
+            self.refresh_states()
+            if self.on_focus:
+                self.on_focus(self.focus)
+
     def press(self, e):
-        self.show_ring = False
+        self.mouse = (e.x, e.y)
+        self.keys_used(False)
         self.canvas.focus_set()
         self.pressed = self.hit(e)
         if self.pressed:
@@ -517,18 +549,19 @@ class Stage:
 
     def focus_on(self, id, ring=True):
         self.focus = id
-        self.show_ring = self.show_ring or ring
+        if ring:
+            self.show_ring, self.hover = True, None
         self.refresh_states()
+        if self.on_focus:
+            self.on_focus(id)
 
     def move(self, direction):
-        cands = [w for w in self.widgets if w.cb and w.enabled]
+        cands = [w for w in self.widgets if w.cb and w.enabled and not w.drag]
         cur = next((w for w in cands if w.id == self.focus), None)
         if not cands:
             return
         if not self.show_ring and cur is not None:      # first press shows where you are
-            self.show_ring = True
-            self.refresh_states()
-            return
+            return self.keys_used(True)
         if cur is None:
             return self.focus_on(cands[0].id)
         vx, vy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[direction]
@@ -553,5 +586,3 @@ class Stage:
         if best is not None:
             id = self.prefer(cur.id, best.id) if self.prefer else best.id
             self.focus_on(id)
-            if self.on_focus:
-                self.on_focus(id)

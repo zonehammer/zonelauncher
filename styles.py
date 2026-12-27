@@ -4,6 +4,8 @@
   bold:   a deep window with bright shelves, what's picked in the bright colour
   sharp:  vivid's colours with hard angles: slanted shelves and buttons, cut corners, stripes
 
+focus, focus_ink and ring are the marker for where you are: it turns white, with a line round it.
+
 A palette is what's behind the writing (bg), the writing (text, dim, head), and the buttons
 on it. A window has four: "ground", "tray" (a shelf), "panel" (what's picked) and "box"
 (the panels on the other pages).
@@ -47,6 +49,7 @@ def _palette(bg, ink, buttons, sharp):
     bright = buttons[0][0]
     return dict(bg=bg, text=ink, dim=dim if contrast(dim, bg) >= 4.5 else ink, top=btn, on=on, accent=btn,
                 head=bright if ink == WHITE and contrast(bright, bg) >= 4.5 else ink,
+                focus=WHITE, focus_ink=DARK, ring=ink,
                 button=mix(bg, ink, .2 if ink == WHITE else .15), edge=mix(bg, ink, .4), picked=mix(bg, ink, .3),
                 bad=next((c for c in ("#ff8a8d", "#ffd0d1", "#8c0010") if contrast(c, bg) >= 4.5), ink), sharp=sharp)
 

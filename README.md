@@ -181,6 +181,12 @@ Any controller SDL knows works: Xbox, PlayStation, Switch Pro, Steam Deck, ROG
 Ally and others. The keyboard works the same way (arrows, Enter, Esc,
 Page Up/Down, M for Manage, F for the filter, S for Settings). F11 is full screen.
 
+It's laid out for a 720p screen exactly, and scales from there. A small screen (up to 800 lines) and
+Game Mode are filled from the start; **Settings > Full screen** changes that and is remembered.
+
+Wherever you are is white with a line round it, and the bottom line says what A does there. The picked
+case stands up while you're on the shelf, and settles down when you move to a button.
+
 Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 `%LOCALAPPDATA%\ZoneLauncher\cache\logs` (Windows).
 

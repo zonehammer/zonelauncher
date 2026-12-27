@@ -1504,6 +1504,7 @@ class App:
         self.filter = "all"         # "all", "in" (installed), "new" (updates) or "out" (not installed)
         self.up = 0                 # shelves it's scrolled down
         self.L = None               # where everything on the shelf is
+        self.was_on = True          # what on_shelf() was when it was drawn
         self.pop_at = 0.0           # when the picked case started to pop up
         self.line = []              # games still to update, after the one that's on
         self.line_n = 0             # how many there were
@@ -1556,11 +1557,25 @@ class App:
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
         k = max(1.0, r.winfo_fpixels("1i") / 96) if WIN else 1.0
         k = max(k, min(1.5, sh / 1080))
-        w, h = 1280 * k, 800 * k
+        w, h = 1280 * k, 720 * k
         fit = min(1, sw * .94 / w, sh * .88 / h)
         w, h = int(w * fit), int(h * fit)
         r.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
-        r.minsize(min(800, w), min(500, h))
+        r.minsize(min(800, w), min(450, h))
+        # A small screen (720p, or a handheld's) is filled from the start; Settings and F11 change it.
+        full = self.cfg.get("full")
+        if full if full is not None else sh <= 800 or in_game_mode():
+            r.attributes("-fullscreen", True)
+
+    def toggle_full(self):
+        full = not self.root.attributes("-fullscreen")
+        self.root.attributes("-fullscreen", full)
+        self.cfg["full"] = bool(full)
+        try:
+            save_config(self.cfg)
+        except OSError:
+            pass
+        self.root.after(200, self.stage.redraw_soon)
 
     # -- what each game looks like
 
@@ -1893,18 +1908,27 @@ class App:
         return m.width / st.s
 
     def draw_foot(self, st, p, keys):
-        c, y = p.use("ground"), st.H - 27
-        busy = f"{self.job['verb']} {self.job['g'].short}: {int(self.job['pct'])}%" if self.job else ""
-        if busy and self.line_n > 1:
-            busy += f" ({self.line_n - len(self.line)} of {self.line_n})"
-        fresh = self.status if time.time() - self.status_at < 12 else ""
-        x = 46
-        for k, label in keys:
-            x += p.pill(x, y, k) + 9
-            p.text(x, y, label, 15)
-            x += p.width(label, 15) + 24
-        p.text(st.W - 46, y, p.fit(fresh or busy or f"ZoneLauncher {VERSION}", 15, st.W - 60 - x), 15,
-               c["text"] if fresh or busy else c["dim"], "medium" if fresh or busy else "body", "r")
+        """The line at the bottom. What A does follows the marker around."""
+        p.use("ground")
+
+        def draw(q, wd, hot, down):
+            c, y = q.pal, st.H - 27
+            busy = f"{self.job['verb']} {self.job['g'].short}: {int(self.job['pct'])}%" if self.job else ""
+            if busy and self.line_n > 1:
+                busy += f" ({self.line_n - len(self.line)} of {self.line_n})"
+            fresh = self.status if time.time() - self.status_at < 12 else ""
+            x, on = 46, st.get(st.focus)
+            for k, label in keys:
+                if k in ("A", "Enter") and on and not on.id.startswith("tile:") and on.label:
+                    label = on.label
+                label = q.fit(label, 15, 190, "medium")
+                x += q.pill(x, y, k) + 9
+                q.text(x, y, label, 15, None, "medium")
+                x += q.width(label, 15, "medium") + 22
+            if st.W - 60 - x > 90:
+                q.text(st.W - 46, y, q.fit(fresh or busy or f"ZoneLauncher {VERSION}", 15, st.W - 60 - x), 15,
+                       c["text"] if fresh or busy else c["dim"], "medium" if fresh or busy else "body", "r")
+        st.add("foot", 40, st.H - 43, st.W - 80, 36, draw)
 
     def keys(self, *pairs):
         """(controller button, keyboard key, what it does), for the one that's in use."""
@@ -1943,10 +1967,11 @@ class App:
             w = p.width(t, 16, "bold") + 30
 
             def draw(q, wd, hot, down, x=x, w=w, t=t, on=key == self.filter):
-                if on or hot:
-                    q.fill("button", x, 14, w, 44, c["text"] if on else c["button"])
-                q.text(x + w / 2, 36, t, 16, c["bg"] if on else None, "bold", "c")
-            st.add("filter:" + key, x, 14, w, 44, draw, lambda k=key: self.set_filter(k), ring="button")
+                if on or hot or wd.focused:
+                    q.fill("button", x, 14, w, 44, c["focus"] if wd.focused else c["top"] if on else c["button"])
+                q.text(x + w / 2, 36, t, 16, c["focus_ink"] if wd.focused else c["on"] if on else None, "bold", "c")
+            st.add("filter:" + key, x, 14, w, 44, draw, lambda k=key: self.set_filter(k), ring="button").label = \
+                "Show " + self.FILTERS[[f[0] for f in self.FILTERS].index(key)][1].lower()
             x += w + 8
         right = [("settings", "Settings", self.show_settings, True, False)]
         n = count["new"]
@@ -1966,6 +1991,11 @@ class App:
         u, W, H = p.pals, st.W, st.H
         games = self.shown()
         L = self.L = shelf.Layout(W, H, len(games))
+        if st.focus is None:
+            st.focus = "tile:" + g.id
+        self.was_on = self.on_shelf()
+        if not self.was_on:
+            L.grow = 1.05
         at = games.index(g) if g in games else -1
         if at >= 0:                     # keep its shelf in sight
             row = at // L.per
@@ -1985,7 +2015,7 @@ class App:
             else:
                 self.put_shadow(p, x, y, L.w, L.h, 6, 5, .38)
                 if L.label:
-                    p.text(x + L.w / 2, y + L.h + 13, p.fit(t.short, 15, L.w + 8, "name"), 15,
+                    p.text(x + L.w / 2, y + L.h + 12, p.fit(t.short, 15, L.w + 8, "name"), 15,
                            u["panel" if r == row else "tray"]["text"], "name", "c")
         for i, t in seen:
             if t is not g:
@@ -2003,7 +2033,7 @@ class App:
             p.fill("chip", L.X0 - 18, L.TOP + t * self.up / L.have, 6, t * L.rows / L.have, u["ground"]["text"])
         p.use("panel")
         self.draw_info(st, p, g, L)
-        self.draw_foot(st, p, self.keys(("LB / RB", "PgUp / PgDn", "Change game"), ("A", "Enter", self.main_action(g)[0]),
+        self.draw_foot(st, p, self.keys(("A", "Enter", self.main_action(g)[0]), ("LB / RB", "PgUp / PgDn", "Change game"),
                                         ("X", "M", "Manage"), ("Y", "F", "Filter"), ("Start", "S", "Settings")))
         p.use("ground")
 
@@ -2030,7 +2060,7 @@ class App:
                 q.fill("small", x - 3, y - 3, w + 6, h + 6, q.pal["text"])
             self.put_case(q, t, x, y, w, h)
             self.put_tag(q, u, t, x, y, w, h)
-        st.add("tile:" + t.id, x, y, w, h, draw, lambda: self.select(t, "tile:" + t.id), ring=None)
+        st.add("tile:" + t.id, x, y, w, h, draw, lambda: self.select(t, "tile:" + t.id), ring=None).pad = 4
 
     def add_picked(self, st, u, g, L, at, row):
         full = L.popped(at, row, L.grow)
@@ -2040,13 +2070,13 @@ class App:
             t = 1 - (1 - t) ** 3
             x, y, w, h = full if t >= 1 else L.popped(at, row, 1 + (L.grow - 1) * t)
             sharp = q.pal["sharp"]
-            e = 4
+            e = 5 if self.was_on else 2
             q.poly(ui.outline("chip" if sharp else "row", x - e, y - e, w + e * 2, h + e * 2, sharp),
                    u["tag"][0] if sharp else "#ffffff")
             self.put_case(q, g, x, y, w, h, quick=t < 1)
             self.put_tag(q, u, g, x, y, w, h)
         st.painter.use("panel")
-        st.add("tile:" + g.id, *full, draw, lambda: st.focus_on("tile:" + g.id), ring=None, default=True)
+        st.add("tile:" + g.id, *full, draw, lambda: st.focus_on("tile:" + g.id, False), ring=None, default=True).pad = 7
         if time.monotonic() - self.pop_at < .2:
             self.root.after(1, self.pop, g.id)
 
@@ -2083,31 +2113,31 @@ class App:
                     lines.append(word)
                 else:
                     lines[-1] = t
-        y = L.TOP + 28 + size / 2
+        y = L.TOP + 22 + size / 2
         for l in lines:
             p.big(x, y, l, size)
             y += size
-        y += 26 - size / 2
+        y += 20 - size / 2
 
-        low = L.BOT - 20
+        low = L.BOT - 18
         # From the bottom up: the buttons, then how it stands
         half = (w - 8) / 2
-        st.button("manage", x, low - 46, half, 46, "Manage", self.show_manage)
-        st.button("notes", x + half + 8, low - 46, half, 46, "What's new", lambda: self.show_notes(g), enabled=bool(g.notes))
-        by = low - 46 - 10
+        st.button("manage", x, low - 44, half, 44, "Manage", self.show_manage)
+        st.button("notes", x + half + 8, low - 44, half, 44, "What's new", lambda: self.show_notes(g), enabled=bool(g.notes))
+        by = low - 44 - 8
         mine = self.job and self.job["g"] is g
         if g.new and not mine:
-            by -= 46
-            st.button("update", x, by, w, 46, f"Update to {g.new}", lambda: self.open_game(g), enabled=not self.busy)
-            by -= 10
+            by -= 44
+            st.button("update", x, by, w, 44, f"Update to {g.new}", lambda: self.open_game(g), enabled=not self.busy)
+            by -= 8
         t, cb, on = self.main_action(g)
-        by -= 60
-        st.button("main", x, by, w, 60, t, cb, enabled=on, primary=True, working=None if mine else self.launch_state(g))
+        by -= 56
+        st.button("main", x, by, w, 56, t, cb, enabled=on, primary=True, working=None if mine else self.launch_state(g))
         say = p.wrap(self.status_line(g), 17, w)
         played = self.played(g)
         if played and not mine:
             say.append(f"Played for {played}")
-        sy = by - 14 - len(say) * 23
+        sy = by - 15 - len(say) * 23
         p.lines(x, sy + 12, say, 17, height=23)
 
         rows = [("Released in the US", facts.get("released")), ("Released for", facts.get("platforms")),
@@ -2122,24 +2152,24 @@ class App:
                 cx = 0
             chips[-1].append((cx, cw, t))
             cx += cw + 6
-        need = sum(20 + (len(chips) * 36 if isinstance(v, list) else 22) for _, v in rows)
+        need = sum(18 + (len(chips) * 34 if isinstance(v, list) else 21) for _, v in rows)
         gap = min(16, (sy - y - need) / max(1, len(rows)))
         for label, v in rows:
-            if gap < 2:                 # a small window with a long name: what doesn't fit is left out
-                if y + 42 > sy:
+            if gap < 0:                 # a small window with a long name: what doesn't fit is left out
+                if y + 39 > sy:
                     break
             p.text(x, y + 8, label, 14.5, c["dim"])
-            y += 20
+            y += 18
             if isinstance(v, list):
                 for line in chips:
                     for cx, cw, t in line:
-                        p.fill("chip", x + cx, y + 2, cw, 31, c["button"])
-                        p.text(x + cx + cw / 2, y + 17.5, t, 15, None, "bold", "c")
-                    y += 36
+                        p.fill("chip", x + cx, y + 2, cw, 29, c["button"])
+                        p.text(x + cx + cw / 2, y + 16.5, t, 15, None, "bold", "c")
+                    y += 34
             else:
                 p.text(x, y + 11, p.fit(v, 18, w, "bold"), 18, None, "bold")
-                y += 22
-            y += max(3, gap)
+                y += 21
+            y += max(1, gap)
 
     def set_filter(self, key):
         self.filter, self.up = key, 0
@@ -2147,6 +2177,7 @@ class App:
         if games and self.sel not in games:
             self.sel_id = games[0].id
             self.pop_at = time.monotonic()
+        self.stage.keys_used(self.stage.show_ring)
         on_filters = (self.stage.focus or "").startswith("filter:")
         self.stage.focus = "filter:" + key if on_filters or not games else "tile:" + self.sel.id
         self.stage.redraw()
@@ -2158,12 +2189,21 @@ class App:
         save_config(self.cfg)
         self.stage.redraw()
 
+    def on_shelf(self):
+        """Is the marker on the shelf? (Off it, the picked case settles back down.)"""
+        return not self.stage.show_ring or (self.stage.focus or "").startswith("tile:")
+
     def focused(self, id):
         """Moving onto a case picks it."""
-        if id.startswith("tile:") and self.page is None and not self.dialogs:
-            g = next((g for g in self.games if "tile:" + g.id == id), None)
-            if g and g is not self.sel:
-                self.select(g, id)
+        if self.page is not None or self.dialogs or not self.L:
+            return
+        g = next((g for g in self.games if "tile:" + g.id == id), None)
+        if g and g is not self.sel:
+            self.select(g, id)
+        elif self.on_shelf() != self.was_on:
+            if self.on_shelf():
+                self.pop_at = time.monotonic()
+            self.stage.redraw()
 
     def move_grid(self, a):
         """Up, down, left or right among the cases. False: not one of these."""
@@ -2171,7 +2211,7 @@ class App:
         i = next((i for i, t in enumerate(games) if "tile:" + t.id == st.focus), None)
         if i is None:
             return False
-        st.show_ring = True
+        st.keys_used(True)
         n = self.L.per
         if a == "up" and i < n:
             st.focus_on("filter:" + self.filter)
@@ -2207,22 +2247,22 @@ class App:
 
     # -- the other pages: the game's case and the page's name at the top, then panels
 
-    TOP = 220               # where the panels start
+    TOP = 212               # where the panels start
 
     def draw_frame(self, st, p, g, title, sub, case=True):
         p.use("ground")
         x = 46
         if case:
             w, h = 118, 166
-            self.put_shadow(p, x, 30, w, h, 8, 7, .45)
-            self.put_case(p, g, x, 30, w, h)
+            self.put_shadow(p, x, 26, w, h, 8, 7, .45)
+            self.put_case(p, g, x, 26, w, h)
             x += w + 28
         size = 62
         while p.big_width(title, size) > st.W - x - 220 and size > 30:
             size -= 2
         p.big(x - 2, 98, title, size)
         p.text(x, 148, p.fit(sub, 18, st.W - x - 46, middle=True), 18)
-        self.put_mark(st, p, st.W - 116, 26, 40)
+        self.put_mark(st, p, st.W - 116, 24, 40)
 
     def draw_manage(self, st, p, g):
         W, H = st.W, st.H
@@ -2355,11 +2395,11 @@ class App:
         y, h2 = self.TOP + 140, h - 140
         p.section(x, y, w, h2, "Position")
         bw, gap = 116, 10
-        cy = y + 46 + max(0, (h2 - 46 - 192) / 2)
+        cy = y + 44 + max(0, (h2 - 58 - 162) / 2)
         for id, t, bx, by, args in (("up", "Up", 1, 0, (0, -.04)), ("left", "Left", 0, 1, (-.04, 0)),
                                     ("right", "Right", 2, 1, (.04, 0)), ("down", "Down", 1, 2, (0, .04)),
                                     ("in", "Closer", 3.3, 0, (0, 0, 1.06)), ("out", "Further", 3.3, 1, (0, 0, 1 / 1.06))):
-            st.button("move:" + id if id not in ("in", "out") else id, x + 22 + bx * (bw + gap), cy + by * 62, bw, 48, t,
+            st.button("move:" + id if id not in ("in", "out") else id, x + 22 + bx * (bw + gap), cy + by * 58, bw, 46, t,
                       lambda args=args: self.nudge(*args), default=id == "in")
         p.use("ground")
         left = self.main_button(st, p, "save", "Save", lambda: self.save_frame(g))
@@ -2411,17 +2451,20 @@ class App:
     def choice(self, st, id, x, y, w, title, sub, on, cb, default=False, h=60, swatch=None):
         def draw(p, wd, hot, down):
             c = p.pal
-            p.fill("row", x, y, w, h, looks.mix(c["picked"] if on else c["button"], c["text"], .08 if hot else 0))
-            if on:
+            if wd.focused:
+                c = dict(c, text=c["focus_ink"], dim=c["focus_ink"])
+            p.fill("row", x, y, w, h, c["focus"] if wd.focused else
+                   looks.mix(c["picked"] if on else c["button"], c["text"], .08 if hot else 0))
+            if on and not wd.focused:
                 p.ring("row", x, y, w, h, c["top"])
             p.radio(x + 16, y + h / 2 - 9, 18, on, c["text"], c["dim"])
             room = w - 62 - (len(swatch) * 24 + 12 if swatch else 0)
-            p.text(x + 48, y + h / 2 - (10 if sub else 0), p.fit(title, 16.5, room, "bold", True), 16.5, None, "bold")
+            p.text(x + 48, y + h / 2 - (10 if sub else 0), p.fit(title, 16.5, room, "bold", True), 16.5, c["text"], "bold")
             if sub:
                 p.text(x + 48, y + h / 2 + 12, p.fit(sub, 14.5, room, middle=True), 14.5, c["dim"])
             for i, s in enumerate(swatch or []):
                 p.fill("chip", x + w - 16 - (len(swatch) - i) * 24, y + h / 2 - 10, 20, 20, s)
-        st.add(id, x, y, w, h, draw, cb, default=default, ring="row")
+        st.add(id, x, y, w, h, draw, cb, default=default, ring="row").label = "Choose this"
 
     def checkbox(self, st, id, x, y, text, on, cb):
         w = ui.font("medium", 16.5 * st.s).getlength(text) / st.s + 36
@@ -2432,7 +2475,7 @@ class App:
             if on:
                 p.tick(x + 4, y + 15, 16, c["on"], .16)
             p.text(x + 36, y + 23, text, 16.5, None, "medium")
-        st.add(id, x, y, w, 46, draw, cb)
+        st.add(id, x, y, w + 6, 46, draw, cb).label = "Untick" if on else "Tick"
         return w
 
     # -- settings
@@ -2442,12 +2485,12 @@ class App:
 
     def draw_settings(self, st, p, g):
         W, H = st.W, st.H
-        p.big(44, 60, "Settings", 54)
-        p.text(46 + p.big_width("Settings", 54) + 20, 66, "ZoneLauncher " + VERSION, 17)
-        self.put_mark(st, p, W - 116, 26, 40)
+        p.big(44, 50, "Settings", 54)
+        p.text(46 + p.big_width("Settings", 54) + 20, 56, "ZoneLauncher " + VERSION, 17)
+        self.put_mark(st, p, W - 116, 24, 40)
 
         # The three styles, each as a little picture of the shelf in it
-        w, h, top = (W - 80 - 24) / 3, 216, 106
+        w, h, top = (W - 80 - 24) / 3, 200, 92
         for i, (key, name, sub) in enumerate(styles.STYLES):
             self.add_style(st, g, key, name, sub, 40 + i * (w + 12), top, w, h)
 
@@ -2489,6 +2532,9 @@ class App:
             p.text(x + 22, ry + rh / 2 + 12, p.fit(line, 17, w - bw - 60, "medium"), 17, None, "medium")
         p.use("ground")
         self.main_button(st, p, "back", "Back to games", self.show_home)
+        full = self.root.attributes("-fullscreen")
+        st.button("full", 40, H - 112, 190, 60, "Leave full screen" if full else "Full screen", self.toggle_full)
+        st.button("quit", 242, H - 112, 110, 60, "Quit", self.on_close)
         self.draw_foot(st, p, self.keys(("A", "Enter", "Select"), ("B", "Esc", "Back")))
 
     @staticmethod
@@ -2535,6 +2581,8 @@ class App:
 
         def draw(p, wd, hot, down):
             c = p.use("box")
+            if wd.focused:
+                c = dict(c, bg=c["focus"], text=c["focus_ink"], dim=c["focus_ink"])
             p.fill("row", x, y, w, h, looks.mix(c["bg"], c["text"], .1 if hot else 0))
             iw, ih = w - 20, h - 72
             pw, ph = round(iw * p.s), round(ih * p.s)
@@ -2544,11 +2592,11 @@ class App:
             p.within("row" if key != "sharp" else "chip", x + 10, y + 10, iw, ih,
                      lambda q: q.img.paste(im, q.px(x + 10, y + 10)))
             p.radio(x + 20, y + h - 41, 20, on, c["text"], c["dim"])
-            p.text(x + 52, y + h - 40, name, 18, None, "bold")
+            p.text(x + 52, y + h - 40, name, 18, c["text"], "bold")
             p.text(x + 52, y + h - 18, p.fit(sub, 14.5, w - 66), 14.5, c["dim"])
-            if on:
+            if on and not wd.focused:
                 p.ring("row", x, y, w, h, c["top"] if looks.contrast(c["top"], p.pals["ground"]["bg"]) > 1.6 else c["text"], 4)
-        st.add("style:" + key, x, y, w, h, draw, lambda: self.set_style(key), default=on, ring="row")
+        st.add("style:" + key, x, y, w, h, draw, lambda: self.set_style(key), default=on, ring="row").label = "Use " + name
 
     def set_style(self, key):
         self.cfg["style"] = key
@@ -2672,7 +2720,7 @@ class App:
             elif self.page:
                 self.show_home()
         elif a == "full":
-            self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
+            self.toggle_full()
         elif a in ("scroll-", "scroll+"):
             self.wheel(-1 if a == "scroll-" else 1)
         elif self.dialogs or self.page:
@@ -2688,7 +2736,7 @@ class App:
             self.show_settings()
 
     def show_manage(self):
-        self.open_page("manage", "back")
+        self.open_page("manage", "notes" if self.sel.notes else "back")
 
     def wheel(self, d):
         if self.dialogs:
@@ -2748,7 +2796,8 @@ class App:
         self.page, self.page_game = None, None
         if self.sel not in self.shown():
             self.filter = "all"
-        self.stage.focus = "manage" if was == "manage" else "settings" if was == "settings" else "tile:" + self.sel_id
+        self.stage.focus = "manage" if was == "manage" else "settings" if was == "settings" else \
+            "main" if was in ("install", "progress") else "tile:" + self.sel_id
         self.refresh(draw=False)
         self.stage.redraw()
 
@@ -3714,9 +3763,9 @@ def check_window():
                         "last": "", "rc": 1, "cancel": False, "took": 1, "opts": {}}
         app.adj = {"pics": [artwork.Pic("docs/banner.jpg", asset("zonehammer_banner.png"), "0" * 40)], "i": 0, "n": 0,
                    "im": Image.open(asset("zonehammer_banner.png")).convert("RGB"), "frame": (.5, .4, 1.2)}
-        for size in ((1280, 800), (1920, 1080), (960, 600), (2560, 1440)):
+        for size in ((1280, 720), (1280, 800), (1920, 1080), (960, 600), (2560, 1440)):
             st.size = size
-            st.s = min(size[0] / 1280, size[1] / 800)
+            st.s = min(size[0] / ui.WIDE, size[1] / ui.HIGH)
             st.W, st.H = size[0] / st.s, size[1] / st.s
             for style, _, _ in styles.STYLES:
                 app.cfg["style"] = style
