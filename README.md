@@ -1,4 +1,4 @@
-<p align="center"><img src="art/styles/vivid-neverdead.jpg" alt="ZoneLauncher: a shelf of PC DVD cases, with NeverDead picked and popped up, and its details beside it" width="100%"></p>
+<p align="center"><img src="art/styles/vivid-neverdead.jpg" alt="ZoneLauncher: a shelf of PC DVD cases standing side on, with NeverDead pulled out to show its cover, and its details beside it" width="100%"></p>
 
 <h1 align="center">ZoneLauncher</h1>
 
@@ -15,8 +15,8 @@
   <a href="https://github.com/zonehammer/zonelauncher/releases/latest">What's new</a>
 </p>
 
-- **A shelf of your games**, each one a PC DVD case. The one you pick pops up, with when
-  it came out, on what, and who made it beside it.
+- **A shelf of your games**, PC DVD cases standing side on and slightly turned. The one you pick
+  comes out and turns to show its cover, with when it came out, on what, and who made it beside it.
 - **Four styles**: Vivid, Bold, Sharp and Dark, in the picked game's own colours.
 - **New recomps add themselves**, and the shelf grows to fit them.
 - **New artwork is found by itself** in the games' repositories, and framed to fit the case.
@@ -126,9 +126,9 @@ After the first start it's in your app menu as **ZoneLauncher**.
 
 ## Using it
 
-It opens on the shelf. Pick a case and it pops up, with the game's details and buttons in the
-panel beside it. The shelf shows 15 big cases, then smaller ones from the 16th game on (more in a
-wide window), and scrolls when even those don't fit. Along the top: show all, installed, updates
+It opens on the shelf. Pick a case and it comes out and turns round, with the game's details and
+buttons in the panel beside it. The shelf holds 16 big cases, then smaller ones from the 17th game on
+(more in a wide window), and scrolls when even those don't fit. Along the top: show all, installed, updates
 or not installed; sort by newest, last played or A to Z; and **Update all**.
 
 What you can do with a game:
@@ -194,7 +194,7 @@ It's laid out for a 720p screen exactly, and scales from there. A small screen (
 Game Mode are filled from the start; **Settings > Full screen** changes that and is remembered.
 
 Wherever you are is white with a line round it, and the bottom line says what A does there. The picked
-case stands up while you're on the shelf, and settles down when you move to a button.
+case stands forward while you're on the shelf, and settles back when you move to a button.
 
 Logs of each install are in `~/.cache/zonelauncher/logs` (Linux) or
 `%LOCALAPPDATA%\ZoneLauncher\cache\logs` (Windows).

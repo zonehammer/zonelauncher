@@ -1,52 +1,72 @@
 """The shelf: where every case goes, the shapes behind them, and the cases themselves."""
-from PIL import Image, ImageDraw, ImageFilter
+import math
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 import looks
 import ui
 
 CASE = (236, 332)               # a case, in its own units
 ART = (21, 48, 205, 214)        # where the artwork goes on it: x, y, width, height
-GROW = {3: 1.24, 4: 1.42}       # how much the picked one pops up, by how many shelves there are
+DEPTH = 44                      # how thick it is (a little thicker than a real one, so the name can be read)
+TURN = 78                       # degrees it's turned away on the shelf: its spine, and a slice of the cover
+FAR = 1400                      # how far away the eye is
+GROW = {2: 1.1, 3: 1.18}        # how much nearer the picked one comes, by how many shelves there are
+
+
+def seen(turn):
+    """How wide the spine and the cover look at this turn, and how tall their far edges, for a case 1 unit to a unit."""
+    a = math.radians(turn)
+    back = lambda z: FAR / (FAR + z)
+    s, c = back(DEPTH * math.cos(a)), back(CASE[0] * math.sin(a))
+    return DEPTH * math.sin(a) * s, CASE[0] * math.cos(a) * c, s, c
 
 
 class Layout:
-    """Three shelves while everything fits on them; then four, with smaller cases; then it scrolls."""
+    """Two shelves of cases standing side on; three smaller ones when they're full; then it scrolls."""
 
     def __init__(self, W, H, n):
         self.X0, self.P1, self.TOP, self.BOT = 40, W - 40, 72, H - 56
         self.PX = self.P1 - 348
         self.X1 = self.PX - 32
-        for rows, pad, label, side, need, gap in ((3, 13, 0, 32, 5, .18), (4, 8, 20, 26, 8, .19)):
-            self.rows, self.label = rows, label
+        self.side = 30
+        for rows, pad, gap, need in ((2, 20, 6, 8), (3, 13, 5, 13)):
+            self.rows = rows
             self.th = (self.BOT - self.TOP - 16 * (rows - 1)) / rows
-            room = self.X1 - self.X0 - 2 * side
-            h = self.th - pad * 2 - label
-            self.k = min(h / CASE[1], room / (need + (need - 1) * gap) / CASE[0])
+            room = self.X1 - self.X0 - 2 * self.side
+            self.air = 12 if rows == 2 else 9           # extra room beside the picked one
+            a, b, _, _ = seen(TURN)
+            self.grow = GROW[rows]
+            self.k = min((self.th - pad * 2) / CASE[1],
+                         (room - self.air * 2 - gap * (need - 1) - 1) / (CASE[0] * self.grow + (a + b) * (need - 1)))
             self.w, self.h = CASE[0] * self.k, CASE[1] * self.k
-            self.per = max(need, int((room - self.w) / (self.w * (1 + gap)) + .001) + 1)
-            self.side, self.step = side, (room - self.w) / (self.per - 1)
-            self.pad = (self.th - label - self.h) / 2
+            self.thin, self.wide = (a + b) * self.k, self.w * self.grow      # a case on the shelf, and picked
+            left = room - self.wide - self.air * 2
+            self.per = int(left / (self.thin + gap)) + 1
+            self.gap = left / (self.per - 1) - self.thin
+            self.loose = (self.wide + self.air * 2 - self.thin) / (self.per - 1)    # more, on a shelf with none picked
             if n <= rows * self.per:
                 break
         self.have = max(1, -(-n // self.per))       # rows of games there are
-        self.grow = GROW[self.rows]
+
+    def places(self, row, out):
+        """Left edge and room of each case on a shelf. out: how far each one is out, 0 to 1."""
+        x, all_ = self.X0 + self.side, []
+        gap = self.gap + self.loose * max(0, 1 - sum(out))
+        for o in out:
+            w = self.thin + (self.wide - self.thin) * o
+            x += self.air * o
+            all_.append((x, w))
+            x += w + gap + self.air * o
+        return all_
+
+    def tall(self, row, grow):
+        """Top and height of a case on this shelf, this much nearer than the others."""
+        h = self.h * grow
+        return min(self.BOT + 3 - h, max(self.TOP - 10, self.y(row) + (self.th - h) / 2)), h
 
     def y(self, row):
         return self.TOP + row * (self.th + 16)
-
-    def place(self, i, row, at=None):
-        """Left and top of case i, on shelf `row`. at: the picked one's place on that shelf, if it's there."""
-        col = i % self.per
-        x = self.X0 + self.side + col * self.step
-        if at is not None and col != at:
-            x += (-1 if col < at else 1) * (12 if self.rows == 3 else 9)
-        return x, self.y(row) + self.pad
-
-    def popped(self, i, row, grow):
-        x, y = self.place(i, row)
-        w, h = self.w * grow, self.h * grow
-        return (min(self.X1 - 2 - w, max(self.X0 + 2, x - (w - self.w) / 2)),
-                min(self.BOT + 3 - h, max(self.TOP - 10, y - (h - self.h) / 2)), w, h)
 
     def flow(self, row, sharp):
         """One shape: the picked game's shelf running into the panel beside it."""
@@ -155,6 +175,109 @@ def case(front, name, band, ink, sharp, grey):
     ImageDraw.Draw(a).rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), q(4 if sharp else 28), fill=255)
     im.putalpha(a.resize((w, h), Image.LANCZOS))
     return im
+
+
+def spine(front, name, band, ink, sharp, grey):
+    """The side of the same case: DEPTH x CASE[1], at M."""
+    q = lambda v: round(v * M)
+    w, h = q(DEPTH), q(CASE[1])
+    im = _across(w, h, [(0, "#5a5d65"), (.07, "#2a2c31"), (.5, "#1c1e22"), (.93, "#26282d"), (1, "#62656d")])
+    if grey:
+        band = looks.mix(band, "#3b3d42", .6)
+    # The sleeve, behind the clear plastic
+    x, y, sw, sh = q(4.5), q(9), w - q(9), h - q(18)
+    top, foot = q(46), q(42)
+    s = Image.new("RGB", (sw, sh), band)
+    s.paste(_across(sw, top, [(0, "#cfd3da"), (.4, "#f4f5f7"), (1, "#c4c9d2")]), (0, 0))
+    d = ImageDraw.Draw(s)
+    d.text((sw // 2, q(21)), "PC", font=ui.font("title", 21 * M), fill="#15171b", anchor="ms")
+    d.text((sw // 2, q(38)), "DVD", font=ui.font("title", 17 * M), fill="#15171b", anchor="ms")
+    if front:
+        side = min(front.size)
+        pic = front.crop(((front.width - side) // 2, 0, (front.width + side) // 2, side)).resize((sw, foot), Image.LANCZOS)
+        if grey:
+            pic = Image.blend(pic.convert("L").convert("RGB"), pic, .15).point(lambda v: int(v * .75))
+        s.paste(pic, (0, sh - foot))
+    room = sh - top - foot - q(16)
+    size = 31
+    while size > 12 and ui.font("title", size * M, name).getlength(name) > room:
+        size -= 1
+    # The name runs down it, like on a real one
+    line = Image.new("L", (sh - top - foot, sw), 0)
+    ImageDraw.Draw(line).text((line.width // 2, sw // 2 + q(size * .35)), name, font=ui.font("title", size * M, name),
+                              fill=255, anchor="ms")
+    line = line.rotate(-90, expand=True)
+    s.paste(looks.rgb(ink), (0, top, sw, top + line.height), line)
+    m = Image.new("L", s.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, sw - 1, sh - 1), 0 if sharp else q(3), fill=255)
+    im.paste(s, (x, y), m)
+    # Light down the plastic, and the lip at each end
+    shine = Image.new("L", (w, h), 0)
+    g = ImageDraw.Draw(shine)
+    g.rectangle((q(7), 0, q(12), h), fill=54)
+    g.rectangle((q(13.5), 0, q(15), h), fill=26)
+    im.paste("#ffffff", (0, 0, w, h), shine)
+    d = ImageDraw.Draw(im)
+    for yy in (q(5), h - q(6)):
+        d.line((0, yy, w, yy), fill="#0b0c0e", width=q(1.2))
+    d.rectangle((0, 0, w - 1, h - 1), outline="#6d7178", width=q(1.4))
+    im.putalpha(255)
+    return im
+
+
+def _face(im, w, h, near, far, flip):
+    """A side of the case seen at an angle: w pixels wide, near and far edges this much of h tall.
+    flip: the far edge is on the left."""
+    n = max(1, round(w))
+    s0, s1 = (far, near) if flip else (near, far)
+    U, V = im.size
+    g = (s1 - s0) / (s0 * n)
+    e = V / h / s0
+    return im.transform((n, h), Image.PERSPECTIVE,
+                        (U * s1 / (s0 * n), 0, 0, V / 2 * g, e, V / 2 - h / 2 * e, g, 0), Image.BILINEAR)
+
+
+def _angles(h, turn):
+    """Pixel widths of the spine and the cover, and how tall their far edges are, for a case h pixels tall."""
+    a, b, s, c = seen(turn)
+    k = h / CASE[1]
+    lit = math.sin(math.radians(turn))
+    return a * k, b * k, s, c, .55 + .5 * lit, 1 - .2 * lit
+
+
+def turned(front, side, h, turn):
+    """The case h pixels tall, turned this many degrees from facing you."""
+    z = 3
+    H = max(1, h * z)
+    a, b, s, c, side_lit, front_lit = _angles(H, turn)
+    pick = lambda im, w: im.resize((max(2, min(im.width, round(w * 1.3))), min(im.height, H)), Image.LANCZOS, reducing_gap=1.5)
+    lit = lambda im, v: ImageEnhance.Brightness(im).enhance(v)
+    out = Image.new("RGBA", (max(1, round(a)) + max(1, round(b)), H), (20, 21, 24, 0))
+    out.paste(lit(_face(pick(front, b), b, H, 1, c, False), front_lit), (max(1, round(a)), 0))
+    out.paste(lit(_face(pick(side, a), a, H, 1, s, True), side_lit), (0, 0))
+    return out.reduce(z)
+
+
+def small(im, h):
+    """A face of the case ready for turning(): h pixels tall, with nothing see-through."""
+    flat = Image.new("RGB", im.size, "#1c1e22")
+    flat.paste(im, (0, 0), im)
+    return flat.resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS, reducing_gap=2)
+
+
+def turning(front, side, h, turn):
+    """turned(), but quick: for a case that's on the move. (picture, its shape as a mask)"""
+    a, b, s, c, side_lit, front_lit = _angles(h, turn)
+    a, b = round(a), max(1, round(b))
+    out, m = Image.new("RGB", (a + b, h)), Image.new("L", (a + b, h), 0)
+    d = ImageDraw.Draw(m)
+    lit = lambda im, v: ImageEnhance.Brightness(im).enhance(v)
+    out.paste(lit(_face(front, b, h, 1, c, False), front_lit), (a, 0))
+    d.polygon([(a, 0), (a + b, h * (1 - c) / 2), (a + b, h * (1 + c) / 2), (a, h)], fill=255)
+    if a:
+        out.paste(lit(_face(side, a, h, 1, s, True), side_lit), (0, 0))
+        d.polygon([(a, 0), (0, h * (1 - s) / 2), (0, h * (1 + s) / 2), (a, h)], fill=255)
+    return out, m
 
 
 def shadow(w, h, blur):

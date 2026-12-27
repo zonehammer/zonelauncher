@@ -283,6 +283,7 @@ class Widget:
         self.focused = False            # is it where the keyboard or controller is? (set just before drawing)
         self.pad = None                 # room it needs around it for drawing, if any
         self.label = ""                 # what pressing it does, for the line at the bottom
+        self.host = None                # the id of the widget that draws this one, if it doesn't itself
         self.pal = None
         self.item = self.photo = self.drawn = None
 
@@ -385,6 +386,8 @@ class Stage:
 
     def paint(self, w):
         w.drawn = self.state(w)
+        if w.host:
+            return
         img, x, y = self.picture(w, w.drawn)
         w.photo = ImageTk.PhotoImage(img)
         if w.item is None:
@@ -399,6 +402,8 @@ class Stage:
         todo = [w for w in self.widgets if w.cb and w.drawn != self.state(w)]
         for w in sorted(todo, key=lambda w: self.state(w)[2]):       # the one you're on last, on top
             self.paint(w)
+        for id in {w.host for w in todo if w.host}:
+            self.touch(id)
         if todo:
             self.touch("foot")          # says what A does here
 
@@ -412,6 +417,8 @@ class Stage:
         """Under a dialog: what's there becomes a dim picture that can't be pressed."""
         self.base = painter.img
         for w in self.widgets:
+            if w.host:
+                continue
             img, x, y = self.picture(w, (False, False, False))
             painter.img.paste(img, (x, y))
         self.widgets = []

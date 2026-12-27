@@ -44,7 +44,7 @@ import styles
 import ui
 
 APP = "ZoneLauncher"
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 OWNER = "zonehammer"
 SELF_REPO = "zonelauncher"
 WIN = os.name == "nt"
@@ -1505,7 +1505,8 @@ class App:
         self.up = 0                 # shelves it's scrolled down
         self.L = None               # where everything on the shelf is
         self.was_on = True          # what on_shelf() was when it was drawn
-        self.pop_at = 0.0           # when the picked case started to pop up
+        self.pop_at = 0.0           # when the picked case started to come out
+        self.last_id = None         # the one that was picked before, which goes back
         self.line = []              # games still to update, after the one that's on
         self.line_n = 0             # how many there were
         self.fronts = {}            # game id -> (the picture on its case, stamp)
@@ -1711,23 +1712,38 @@ class App:
             im = self.shots[key] = make()
         return im
 
-    def case(self, g, w, h, sharp, quick=False):
-        """A game's case, w x h pixels, with see-through corners. quick: for a frame of the pop-up."""
-        from PIL import Image
-        w, h = max(1, round(w)), max(1, round(h))
+    def faces(self, g, sharp):
+        """(cover, spine) of a game's case, big, and what they were made from."""
         front, stamp = self.fronts.get(g.id) or (None, None)
         facts = self.facts.get(g.id, {})
-        colours = facts.get("colours") or styles.PLAIN
-        band = facts.get("band") or looks.mix(colours[0], "#000000", .35)
+        band = facts.get("band") or looks.mix((facts.get("colours") or styles.PLAIN)[0], "#000000", .35)
         name = (g.id, stamp, band, g.inst, bool(sharp), g.short)
-        big = self.kept(("big",) + name, lambda: shelf.case(front, g.short, band, facts.get("ink") or looks.on_colour(band),
-                                                            sharp, not g.inst))
-        if quick:
-            return big.resize((w, h), Image.BILINEAR, reducing_gap=1.5)
+        how = (front, g.short, band, facts.get("ink") or looks.on_colour(band), sharp, not g.inst)
+        return (self.kept(("big",) + name, lambda: shelf.case(*how)),
+                self.kept(("spine",) + name, lambda: shelf.spine(*how)), name)
+
+    def case(self, g, w, h, sharp):
+        """A game's case facing you, w x h pixels, with see-through corners."""
+        from PIL import Image
+        w, h = max(1, round(w)), max(1, round(h))
+        big, _, name = self.faces(g, sharp)
         return self.kept(("case", w, h) + name, lambda: big.resize((w, h), Image.LANCZOS, reducing_gap=3))
 
-    def put_case(self, p, g, x, y, w, h, quick=False):
-        im = self.case(g, w * p.s, h * p.s, p.pal.get("sharp"), quick)
+    def turned(self, g, h, sharp, turn=shelf.TURN):
+        """The same case h pixels tall, turned away."""
+        h = max(1, round(h))
+        big, side, name = self.faces(g, sharp)
+        return self.kept(("turned", h, turn) + name, lambda: shelf.turned(big, side, h, turn))
+
+    def spinning(self, g, h, sharp, turn, tall):
+        """(picture, mask) of the case while it's turning. tall: how big it gets."""
+        big, side, name = self.faces(g, sharp)
+        tall = max(1, round(tall))
+        a, b = self.kept(("small", tall) + name, lambda: (shelf.small(big, tall), shelf.small(side, tall)))
+        return shelf.turning(a, b, max(1, round(h)), turn)
+
+    def put_case(self, p, g, x, y, w, h):
+        im = self.case(g, w * p.s, h * p.s, p.pal.get("sharp"))
         p.img.paste(im, p.px(x, y), im)
 
     def put_shadow(self, p, x, y, w, h, blur, drop, strength):
@@ -1934,7 +1950,7 @@ class App:
         """(controller button, keyboard key, what it does), for the one that's in use."""
         return [(a if self.pad.connected else b, t) for a, b, t in pairs]
 
-    # -- the shelf: every game, with the picked one popped up and its details beside it
+    # -- the shelf: every game, with the picked one facing you and its details beside it
 
     def status_line(self, g):
         ls = self.launch_state(g)
@@ -1994,8 +2010,8 @@ class App:
         if st.focus is None:
             st.focus = "tile:" + g.id
         self.was_on = self.on_shelf()
-        if not self.was_on:
-            L.grow = 1.05
+        if not self.was_on:             # put back a little, but still facing you
+            L.grow = 1
         at = games.index(g) if g in games else -1
         if at >= 0:                     # keep its shelf in sight
             row = at // L.per
@@ -2005,25 +2021,19 @@ class App:
         shelf.shelves(p, u, L, row)
         self.draw_bar(st, p)
 
-        seen = list(enumerate(games))[self.up * L.per:(self.up + L.rows) * L.per]
-        for i, t in seen:
-            r = i // L.per - self.up
-            x, y = L.place(i, r, at % L.per if r == row and at >= 0 else None)
-            if t is g:
-                x, y, w, h = L.popped(i, r, L.grow)
-                self.put_shadow(p, x, y, w, h, 15, 14, .6)
-            else:
-                self.put_shadow(p, x, y, L.w, L.h, 6, 5, .38)
-                if L.label:
-                    p.text(x + L.w / 2, y + L.h + 12, p.fit(t.short, 15, L.w + 8, "name"), 15,
-                           u["panel" if r == row else "tray"]["text"], "name", "c")
-        for i, t in seen:
-            if t is not g:
-                r = i // L.per - self.up
-                x, y = L.place(i, r, at % L.per if r == row and at >= 0 else None)
-                self.add_case(st, u, t, x, y, L.w, L.h)
-        if at >= 0:
-            self.add_picked(st, u, g, L, at, row)
+        rows = [games[(self.up + r) * L.per:(self.up + r + 1) * L.per] for r in range(L.rows)]
+        # One picture of every case, so they can slide and turn together...
+        st.add("cases", L.X0 - 10, L.TOP - 14, L.X1 - L.X0 + 36, L.BOT - L.TOP + 24,
+               lambda q, wd, hot, down: self.draw_cases(q, u, L, rows, g, self.turning(), st.hover)).pad = 0
+        # ...and a part for each one, to point at and to pick.
+        for r, line in enumerate(rows):
+            top, h = L.tall(r, 1)
+            for t, (x, w) in zip(line, L.places(r, [float(t is g) for t in line])):
+                tile = st.add("tile:" + t.id, x, top, w, h, None, lambda t=t: self.select(t, "tile:" + t.id),
+                              default=t is g, ring=None)
+                tile.host = "cases"
+        if self.turning() < 1:
+            self.root.after_idle(self.start_turn, g.id)
         if not games:
             p.use("panel")
             p.big(L.X0 + 40, L.y(0) + L.th / 2, self.EMPTY.get(self.filter, "No games found"), 34)
@@ -2042,50 +2052,88 @@ class App:
             return f"{int(self.job['pct'])}%"
         return "Update" if g.new else "" if g.inst else "New" if self.is_fresh(g) else "Install"
 
-    def put_tag(self, q, u, t, x, y, w, h):
-        """The sticker on the artwork."""
+    SPIN = .3               # seconds a case takes to come out and turn round
+
+    def turning(self):
+        """How far the picked case has come out, 0 to 1."""
+        t = min(1, max(0, (time.monotonic() - self.pop_at) / self.SPIN))
+        return t * t * (3 - 2 * t)
+
+    @staticmethod
+    def soon():
+        """For pop_at: not yet, but when the window has been drawn."""
+        return time.monotonic() + 60
+
+    def start_turn(self, gid):
+        """The clock starts once the window is drawn, so a slow computer doesn't miss the start of it."""
+        self.pop_at = min(self.pop_at, time.monotonic())
+        self.turn(gid)
+
+    def turn(self, gid):
+        """The picked case coming out while the last one goes back, a frame at a time."""
+        if self.page is None and self.sel_id == gid and not self.dialogs and not self.stage.pending:
+            done = self.turning() >= 1
+            self.stage.touch("cases")
+            if not done:
+                self.root.after(8, self.turn, gid)
+
+    def draw_cases(self, q, u, L, rows, g, out, hover=None):
+        """Every case on the shelves. out: how far the picked one, g, has come out; the last one goes back as it does."""
+        sharp, late = u["panel"]["sharp"], []
+        for r, line in enumerate(rows):
+            amount = [out if t is g else 1 - out if t.id == self.last_id else 0 for t in line]
+            for t, o, (x, w) in zip(line, amount, L.places(r, amount)):
+                if o:
+                    late.append((o, t, x, w, r))
+                    continue
+                y, h = L.tall(r, 1)
+                self.put_shadow(q, x + 3, y + h * .05, w - 6, h * .9, 7, 7, .45)
+                if hover == "tile:" + t.id:         # pointed at: it starts to turn
+                    late.append((0, t, x, w, r))
+                    continue
+                im = self.turned(t, h * q.s, sharp)
+                q.img.paste(im, q.px(x, y), im)
+                self.put_tag(q, u, t, x, y, w, h)
+        for o, t, x, w, r in sorted(late, key=lambda i: i[0]):
+            y, h = L.tall(r, 1 + (L.grow - 1) * o)
+            if o < 1:
+                if o:
+                    im, m = self.spinning(t, h * q.s, sharp, shelf.TURN * (1 - o), L.h * q.s)
+                else:
+                    im = m = self.turned(t, h * q.s, sharp, shelf.TURN - 14)
+                q.img.paste(im, q.px(x, y), m)
+                if not o:
+                    self.put_tag(q, u, t, x, y, w, h)
+                continue
+            w = L.w * L.grow
+            self.put_shadow(q, x, y, w, h, 15, 12, .6)
+            e = 5 if self.was_on else 2
+            q.poly(ui.outline("chip" if sharp else "row", x - e, y - e, w + e * 2, h + e * 2, sharp),
+                   u["tag"][0] if sharp else "#ffffff")
+            self.put_case(q, t, x, y, w, h)
+            self.put_tag(q, u, t, x, y, w, h, True)
+
+    def put_tag(self, q, u, t, x, y, w, h, facing=False):
+        """The sticker: words on the cover, or across the foot of the spine. An arrow where words don't fit."""
         text = self.tag(t)
         if not text:
             return
         fill, ink = u["tag"]
-        size = 13 if w < 170 else 15
-        tw, th = q.width(text, size, "bold") + 16, size + 9
-        right, low = x + w - 14 * w / 236, y + h * 254 / 332
+        size = 15 if facing and w >= 170 else 13
+        tw, th = q.width(text, size, "bold") + (16 if facing else 12), size + 9
+        if facing:
+            right, low = x + w - 14 * w / 236, y + h * 254 / 332
+        elif tw <= w + 2:
+            right, low = x + w / 2 + tw / 2, y + h - 14
+        else:
+            r, cx, cy = 10, x + w * .36, y + h - 22
+            q.fill("chip", cx - r, cy - r, r * 2, r * 2, fill)
+            d = -1 if t.new else 1              # up: an update. Down: to install
+            q.poly([(cx - 1.5, cy - 6 * d), (cx + 1.5, cy - 6 * d), (cx + 1.5, cy), (cx + 5.5, cy), (cx, cy + 6 * d),
+                    (cx - 5.5, cy), (cx - 1.5, cy)], ink)
+            return
         q.fill("chip", right - tw, low - th, tw, th, fill)
         q.text(right - tw / 2, low - th / 2, text, size, ink, "bold", "c")
-
-    def add_case(self, st, u, t, x, y, w, h):
-        def draw(q, wd, hot, down):
-            if hot:
-                q.fill("small", x - 3, y - 3, w + 6, h + 6, q.pal["text"])
-            self.put_case(q, t, x, y, w, h)
-            self.put_tag(q, u, t, x, y, w, h)
-        st.add("tile:" + t.id, x, y, w, h, draw, lambda: self.select(t, "tile:" + t.id), ring=None).pad = 4
-
-    def add_picked(self, st, u, g, L, at, row):
-        full = L.popped(at, row, L.grow)
-
-        def draw(q, wd, hot, down):
-            t = min(1, (time.monotonic() - self.pop_at) / .2)
-            t = 1 - (1 - t) ** 3
-            x, y, w, h = full if t >= 1 else L.popped(at, row, 1 + (L.grow - 1) * t)
-            sharp = q.pal["sharp"]
-            e = 5 if self.was_on else 2
-            q.poly(ui.outline("chip" if sharp else "row", x - e, y - e, w + e * 2, h + e * 2, sharp),
-                   u["tag"][0] if sharp else "#ffffff")
-            self.put_case(q, g, x, y, w, h, quick=t < 1)
-            self.put_tag(q, u, g, x, y, w, h)
-        st.painter.use("panel")
-        st.add("tile:" + g.id, *full, draw, lambda: st.focus_on("tile:" + g.id, False), ring=None, default=True).pad = 7
-        if time.monotonic() - self.pop_at < .2:
-            self.root.after(1, self.pop, g.id)
-
-    def pop(self, gid):
-        """The picked case growing, a frame at a time."""
-        if self.page is None and self.sel_id == gid and not self.dialogs and not self.stage.pending:
-            self.stage.touch("tile:" + gid)
-            if time.monotonic() - self.pop_at < .24:
-                self.root.after(12, self.pop, gid)
 
     def main_action(self, g):
         """What A does: (words, what it calls, whether it can)."""
@@ -2175,8 +2223,8 @@ class App:
         self.filter, self.up = key, 0
         games = self.shown()
         if games and self.sel not in games:
-            self.sel_id = games[0].id
-            self.pop_at = time.monotonic()
+            self.last_id, self.sel_id = None, games[0].id
+            self.pop_at = self.soon()
         self.stage.keys_used(self.stage.show_ring)
         on_filters = (self.stage.focus or "").startswith("filter:")
         self.stage.focus = "filter:" + key if on_filters or not games else "tile:" + self.sel.id
@@ -2201,8 +2249,6 @@ class App:
         if g and g is not self.sel:
             self.select(g, id)
         elif self.on_shelf() != self.was_on:
-            if self.on_shelf():
-                self.pop_at = time.monotonic()
             self.stage.redraw()
 
     def move_grid(self, a):
@@ -2228,7 +2274,7 @@ class App:
 
     def select(self, g, focus=None):
         if g.id != self.sel_id:
-            self.pop_at = time.monotonic()
+            self.last_id, self.pop_at = self.sel_id, self.soon()
         self.sel_id = g.id
         if focus:
             self.stage.focus = focus
@@ -2560,20 +2606,9 @@ class App:
             q.pals = u
             shelf.backdrop(q, u, 1280, 800)                 # the top of it: as much as there's room for
             L = shelf.Layout(1280, 800, 15)
-            shelf.shelves(q, u, L, 1)
-            games = self.ordered()[:15]
-            for i, t in enumerate(games):
-                r = i // L.per
-                if r >= L.rows:
-                    break
-                here = i == L.per + 2
-                bx, by = L.place(i, r, 2 if r == 1 else None)
-                bw, bh = L.w, L.h
-                if here:
-                    bx, by, bw, bh = L.popped(i, r, L.grow)
-                    q.fill("small", bx - 6, by - 6, bw + 12, bh + 12, "#ffffff")
-                im = self.case(t, bw * q.s, bh * q.s, key == "sharp", quick=True)
-                big.paste(im, q.px(bx, by), im)
+            shelf.shelves(q, u, L, 0)
+            games = self.ordered()[:L.per * 2]
+            self.draw_cases(q, u, L, [games[:L.per], games[L.per:]], games[min(3, len(games) - 1)], 1)
             q.use("panel")
             for i, k in enumerate((.8, .5, .62, .42)):
                 q.fill("button", L.PX + 30, L.TOP + 34 + i * 54, 280 * k, 22 if i else 34, u["panel"]["text"])
