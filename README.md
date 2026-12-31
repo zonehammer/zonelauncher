@@ -15,10 +15,6 @@
   <a href="https://github.com/zonehammer/zonelauncher/releases/latest">What's new</a>
 </p>
 
-<p align="center">
-  <a href="https://ko-fi.com/zonehammer"><img src="docs/ko-fi.svg" alt="Brought back a favourite? These ports are free. If you're having fun, buy me a coffee and help fuel the next one: ko-fi.com/zonehammer" width="100%"></a>
-</p>
-
 - **A shelf of your games**, PC DVD cases standing side on and slightly turned. The one you pick
   comes out and turns to show its cover, with when it came out, on what, and who made it beside it.
 - **Four styles**: Vivid, Bold, Sharp and Dark, in the picked game's own colours.
@@ -266,3 +262,8 @@ the icon and Steam artwork from `art/zonehammer.png`.
 
 MIT. See [LICENSE](LICENSE). The Barlow, Roboto Mono and Inter fonts in `assets/`
 are under the SIL Open Font License (`assets/*-LICENSE.txt`).
+
+<p align="center">
+  Enjoying ZoneLauncher? You can help fuel what comes next.<br><br>
+  <a href="https://ko-fi.com/zonehammer"><img src="docs/ko-fi-small.svg" alt="Support me on Ko-fi" width="230"></a>
+</p>
